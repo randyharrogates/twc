@@ -9,10 +9,10 @@
     with `blocks` (text + tool_use) and a `stopReason` (`end_turn` | `tool_use` |
     `max_tokens`). The `ChatPanel` runs `runTurn(agent.ts)` on top of this.
 - **Agentic loop** (`agent.ts`) mirrors claw-code's `ConversationRuntime::run_turn`
-  (`claw-code/rust/crates/runtime/src/conversation.rs:314-515`). It owns the iteration
+  (`claw-code/rust/crates/runtime/src/conversation.rs`). It owns the iteration
   cap, the tool dispatch, and the permission-prompter callback (analogue of claw-code
-  `permissions.rs:85-88`). The default cap is **32 iterations**, matching claw-code's
-  `DEFAULT_AGENT_MAX_ITERATIONS` (`claw-code/rust/crates/tools/src/lib.rs:3475`);
+  `permissions.rs`). The default cap is **32 iterations**, matching claw-code's
+  `DEFAULT_AGENT_MAX_ITERATIONS` (`claw-code/rust/crates/tools/src/lib.rs`);
   receipt parsing with many members + FX lookups can legitimately require 20–30 rounds.
 - **`onPhase` streaming** (`SendOptions.onPhase`) emits `{kind}` events at boundaries:
   `starting`, `thinking`, `calling_tool:<name>`, `tool_done:<name>`. `runTurn` emits
@@ -20,14 +20,17 @@
   tool-use block reveals its name (OpenAI `tool_calls` / Anthropic `content_block_start`).
   UI uses this to render progress during tool rounds, when `onPartialText` would otherwise
   be silent. Analogue of claw-code's `AssistantEvent` taxonomy
-  (`claw-code/rust/crates/runtime/src/conversation.rs:28-40`) — single callback, no
+  (`claw-code/rust/crates/runtime/src/conversation.rs`) — single callback, no
   event bus.
 - **Reasoning models**: `isReasoningModel(id)` (intrinsic — GPT-5 family) swaps
   `max_tokens → max_completion_tokens` and emits `reasoning_effort` on OpenAI requests,
-  omitting `temperature`/`top_p`. `supportsOptionalThinking(id)` (Claude 4.x) opts in
-  via the Anthropic `thinking: { type:'enabled', budget_tokens }` param with budget per
-  `thinkingBudgetFor(effort)`. Mirrors
-  `claw-code/rust/crates/api/src/providers/openai_compat.rs:774-790,899-923`.
+  omitting `temperature`/`top_p`. Claude models opt in per
+  `Model.claudeThinking`: `budget` (Haiku 4.5) sends `thinking: { type:'enabled',
+  budget_tokens }`, `adaptive` (Sonnet 4.6, Opus 4.7) sends `thinking: { type:'adaptive' }`
+  plus `output_config.effort`. Either way `max_tokens` is the answer room plus
+  `thinkingBudgetFor(effort)`, because it covers both. Thinking blocks go back unchanged
+  inside the tool loop; `ChatPanel` does not store them. Mirrors
+  `claw-code/rust/crates/api/src/providers/openai_compat.rs`.
 - **Per-group isolation is structural.** `tools/registry.ts` is the coordinator:
   `primaryToolSpecs(group, planMode)` derives the tool-spec list from the active
   `Group` (omitting `add_member` + `submit_drafts` in plan mode), and
@@ -50,13 +53,24 @@
   model literally cannot emit those tool calls because the definitions aren't sent.
   The system prompt also appends a `PLAN MODE (active)` block so the model doesn't
   waste a turn guessing. Mirrors claw-code's "behavioral enforcement" stance for
-  permission gating (`claw-code/rust/crates/runtime/src/permissions.rs:8-28` +
-  `claw-code/rust/crates/runtime/src/conversation.rs:400-445`).
+  permission gating (`claw-code/rust/crates/runtime/src/permissions.rs` +
+  `claw-code/rust/crates/runtime/src/conversation.rs`).
 - **Truncation handling**: both clients auto-retry with quadrupled `max_tokens` (1024
   → 4096 → 16_384 → model cap) when `stop_reason:'max_tokens'` (Anthropic) or
   `finish_reason:'length'` (OpenAI) is reported; on reaching
   `getModel(id).maxOutputTokens` they throw `TruncationError`, which `ChatPanel`
-  surfaces as an actionable toast.
+  surfaces as an actionable toast. An Anthropic `refusal` throws `RefusalError`.
+- **Spend cap**: every request, retries and later tool rounds included, first calls
+  `SendOptions.beforeRequest` with its `max_tokens`, its prompt size and what the turn has
+  spent; `ChatPanel` throws `SpendCapError` there when the cap would be passed. Usage is
+  summed over attempts and rounds. When a turn throws, it travels with the error
+  (`attachUsage` / `usageOf`) and `ChatPanel` records it.
+- **A request without final usage still costs** (cancel, network break, cut-off stream): it is
+  recorded as the prompt plus the text received plus all the room for thinking, marked
+  `estimated` (`unfinishedUsage` in `cost.ts`). A connection that fails before any answer counts only the prompt. Only a request that was cancelled or offline
+  before the fetch counts as unsent.
+- **A stream without a stop reason is an error**, never a finished answer (an OpenAI-compatible `[DONE]` counts as one).
+- **4xx answers are not retried** (except 408 and 409): the same request fails again.
 - **Unparseable user input or malformed provider output returns `{ parseError }`.**
   Infrastructure failures — network, 401/403, 429, 5xx after retries — throw `AuthError`,
   `ProviderRateLimitError`, or `NetworkError` from `errors.ts`.
@@ -117,6 +131,5 @@
 - **`pruneHistory`** in `conversation.ts` drops oldest messages once the soft budget (60%
   of model context window) is exceeded, always preserving the last user→assistant pair,
   and inserts exactly one synthetic "earlier conversation hidden" marker.
-- **claw-code is the reference architecture.** When adding a new provider, tool, or
-  agentic loop: read claw-code's patterns first, cite the source files in the design, and
-  document any TWC-specific adaptations (browser-only, frontend-only).
+- **claw-code** (https://github.com/ultraworkers/claw-code) is the reference for the agent
+  loop. Consult it when changing the loop or adding tool use.

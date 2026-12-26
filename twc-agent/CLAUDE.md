@@ -55,8 +55,7 @@ user — don't do it silently.
 
 ## Interactive Q&A
 
-Terminal questions replace the parent TWC's LLM tools (`resolve_name`,
-`resolve_payer`, `lookup_fx_rate`). When in doubt:
+Settle anything unclear with a question in the terminal:
 
 - **Ambiguous member name** → list candidates (name + id suffix), ask.
 - **Missing FX rate** → use `group.rateHints[<code>]` if present;

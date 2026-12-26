@@ -4,9 +4,12 @@ import {
   AuthError,
   NetworkError,
   ProviderRateLimitError,
+  RefusalError,
   TruncationError,
+  usageOf,
 } from '../../lib/llm/errors';
-import type { AgentTurnRequest } from '../../lib/llm/agent';
+import { runTurn, type AgentTurnRequest } from '../../lib/llm/agent';
+import { estimateTurnPromptTokens } from '../../lib/llm/preflight';
 
 function sseResponse(events: string[], extraHeaders: Record<string, string> = {}): Response {
   const encoder = new TextEncoder();
@@ -84,6 +87,16 @@ function turnReq(overrides: Partial<AgentTurnRequest> = {}): AgentTurnRequest {
   };
 }
 
+interface SentBody {
+  max_tokens: number;
+  thinking?: { type: string; budget_tokens?: number };
+  messages: Array<{ role: string; content: unknown[] }>;
+}
+
+function sentBodies(fetchImpl: { mock: { calls: unknown[][] } }): SentBody[] {
+  return fetchImpl.mock.calls.map((c) => JSON.parse((c[1] as RequestInit).body as string) as SentBody);
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -123,7 +136,7 @@ describe('AnthropicClient — sendTurn (agentic)', () => {
     expect(res.blocks[0]).toMatchObject({ type: 'text', text: 'all done' });
   });
 
-  it('sets tool_choice:auto and forwards the tool list in the request body', async () => {
+  it('sends tool_choice as an object and forwards the tool list in the request body', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
       turnStream({ textParts: ['ok'], stopReason: 'end_turn' }),
     );
@@ -140,7 +153,7 @@ describe('AnthropicClient — sendTurn (agentic)', () => {
       tool_choice: unknown;
       tools: Array<{ name: string }>;
     };
-    expect(body.tool_choice).toBe('auto');
+    expect(body.tool_choice).toEqual({ type: 'auto' });
     expect(body.tools.map((t) => t.name)).toEqual(['resolve_name', 'add_member']);
   });
 
@@ -222,50 +235,175 @@ describe('AnthropicClient — sendTurn (agentic)', () => {
 });
 
 describe('AnthropicClient — extended thinking', () => {
-  it('includes thinking:{type:enabled, budget_tokens:4096} when reasoningEffort=low', async () => {
+  async function bodyFor(overrides: Partial<AgentTurnRequest>): Promise<Record<string, unknown>> {
     const fetchImpl = vi.fn().mockResolvedValue(
       turnStream({ textParts: ['ok'], stopReason: 'end_turn' }),
     );
     const client = new AnthropicClient({ apiKey: 'k', fetchImpl, maxRetries: 0 });
-    await client.sendTurn(
-      turnReq({ model: 'claude-sonnet-4-6', reasoningEffort: 'low' }),
-    );
-    const body = JSON.parse(fetchImpl.mock.calls[0][1].body as string) as Record<string, unknown>;
-    expect(body.thinking).toEqual({ type: 'enabled', budget_tokens: 4096 });
+    await client.sendTurn(turnReq(overrides));
+    return JSON.parse(fetchImpl.mock.calls[0][1].body as string) as Record<string, unknown>;
+  }
+
+  it.each([
+    ['minimal', 1024],
+    ['low', 4096],
+    ['medium', 16_000],
+    ['high', 32_000],
+  ] as const)(
+    'Haiku 4.5 at %s sends a thinking budget below max_tokens and no effort',
+    async (reasoningEffort, budget) => {
+      const body = await bodyFor({ model: 'claude-haiku-4-5', reasoningEffort });
+      expect(body.thinking).toEqual({ type: 'enabled', budget_tokens: budget });
+      expect(body.max_tokens).toBe(budget + 1024);
+      expect(body).not.toHaveProperty('output_config');
+    },
+  );
+
+  it.each(
+    (['claude-sonnet-4-6', 'claude-opus-4-7'] as const).flatMap((model) => [
+      [model, 'minimal', 'low'] as const,
+      [model, 'low', 'low'] as const,
+      [model, 'medium', 'medium'] as const,
+      [model, 'high', 'high'] as const,
+    ]),
+  )(
+    '%s at %s sends adaptive thinking with effort %s and no budget',
+    async (model, reasoningEffort, effort) => {
+      const body = await bodyFor({ model, reasoningEffort });
+      expect(body.thinking).toEqual({ type: 'adaptive' });
+      expect(body.output_config).toEqual({ effort });
+    },
+  );
+
+  it.each(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-opus-4-7'] as const)(
+    '%s sends only the documented fields when thinking is off',
+    async (model) => {
+      const body = await bodyFor({ model, reasoningEffort: 'off' });
+      expect(Object.keys(body).sort()).toEqual([
+        'max_tokens',
+        'messages',
+        'model',
+        'stream',
+        'system',
+        'tool_choice',
+        'tools',
+      ]);
+      expect(body.tool_choice).toEqual({ type: 'auto' });
+    },
+  );
+
+  it('grows only the answer room on a retry and stops at the model cap', async () => {
+    const fetchImpl = vi.fn(async () => turnStream({ textParts: ['x'], stopReason: 'max_tokens' }));
+    const client = new AnthropicClient({ apiKey: 'k', fetchImpl: fetchImpl as typeof fetch });
+    await expect(
+      client.sendTurn(turnReq({ model: 'claude-haiku-4-5', reasoningEffort: 'high' })),
+    ).rejects.toBeInstanceOf(TruncationError);
+    const sent = sentBodies(fetchImpl);
+    expect(sent.map((b) => b.max_tokens)).toEqual([33_024, 36_096, 48_384, 64_000]);
+    expect(sent.every((b) => b.thinking?.budget_tokens === 32_000)).toBe(true);
   });
 
-  it('omits the thinking key entirely when reasoningEffort is off', async () => {
+  it('sends thinking and redacted_thinking blocks back unchanged in the tool loop', async () => {
+    const first = sseResponse([
+      sseLine('content_block_start', {
+        index: 0,
+        content_block: { type: 'thinking', thinking: '', signature: '' },
+      }),
+      sseLine('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: 'Look ' } }),
+      sseLine('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: 'it up.' } }),
+      sseLine('content_block_delta', { index: 0, delta: { type: 'signature_delta', signature: 'sig==' } }),
+      sseLine('content_block_start', {
+        index: 1,
+        content_block: { type: 'redacted_thinking', data: 'enc==' },
+      }),
+      sseLine('content_block_start', {
+        index: 2,
+        content_block: { type: 'tool_use', id: 'tu1', name: 'lookup', input: {} },
+      }),
+      sseLine('message_delta', { delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 9 } }),
+    ]);
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(turnStream({ textParts: ['done'], stopReason: 'end_turn' }));
+    const res = await runTurn({
+      client: new AnthropicClient({ apiKey: 'k', fetchImpl }),
+      system: 'sys',
+      history: [],
+      userBlocks: [{ type: 'text', text: 'hi' }],
+      tools: [{ name: 'lookup', description: 'x', inputSchema: { type: 'object' }, mutating: false }],
+      executor: { execute: async () => ({ ok: true, content: '{}' }) },
+      prompter: { decide: async () => 'allow' },
+      model: 'claude-opus-4-7',
+      reasoningEffort: 'low',
+    });
+    expect(res.finalText).toBe('done');
+    expect(sentBodies(fetchImpl)[1].messages[1]).toEqual({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'Look it up.', signature: 'sig==' },
+        { type: 'redacted_thinking', data: 'enc==' },
+        { type: 'tool_use', id: 'tu1', name: 'lookup', input: {} },
+      ],
+    });
+  });
+
+  it('leaves out blank text and empty messages, which the API rejects', async () => {
+    const body = await bodyFor({
+      messages: [
+        { role: 'user', blocks: [{ type: 'text', text: 'one' }] },
+        { role: 'assistant', blocks: [{ type: 'text', text: '' }] },
+        { role: 'assistant', blocks: [] },
+        { role: 'user', blocks: [{ type: 'text', text: 'two' }] },
+      ],
+    });
+    expect(body.messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'one' }] },
+      { role: 'user', content: [{ type: 'text', text: 'two' }] },
+    ]);
+  });
+
+  it('reports a refusal instead of returning the partial answer or its tool call', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
-      turnStream({ textParts: ['ok'], stopReason: 'end_turn' }),
+      sseResponse([
+        sseLine('content_block_start', {
+          index: 0,
+          content_block: { type: 'tool_use', id: 'tu1', name: 'lookup', input: {} },
+        }),
+        sseLine('message_delta', {
+          delta: {
+            stop_reason: 'refusal',
+            stop_details: { type: 'refusal', category: null, explanation: 'Not allowed here.' },
+          },
+          usage: { output_tokens: 3 },
+        }),
+      ]),
     );
-    const client = new AnthropicClient({ apiKey: 'k', fetchImpl, maxRetries: 0 });
-    await client.sendTurn(
-      turnReq({ model: 'claude-sonnet-4-6', reasoningEffort: 'off' }),
-    );
-    const body = JSON.parse(fetchImpl.mock.calls[0][1].body as string) as Record<string, unknown>;
-    expect(body.thinking).toBeUndefined();
+    const sent = new AnthropicClient({ apiKey: 'k', fetchImpl }).sendTurn(turnReq());
+    await expect(sent).rejects.toBeInstanceOf(RefusalError);
+    await expect(sent).rejects.toThrow(/declined this request\. Not allowed here\./);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it('maps each reasoningEffort value to its documented thinking budget', async () => {
-    const cases: Array<[Exclude<NonNullable<AgentTurnRequest['reasoningEffort']>, 'off'>, number]> = [
-      ['minimal', 1024],
-      ['low', 4096],
-      ['medium', 16_000],
-      ['high', 32_000],
-    ];
-    for (const [effort, expected] of cases) {
-      const fetchImpl = vi.fn().mockResolvedValue(
-        turnStream({ textParts: ['ok'], stopReason: 'end_turn' }),
-      );
-      const client = new AnthropicClient({ apiKey: 'k', fetchImpl, maxRetries: 0 });
-      await client.sendTurn(
-        turnReq({ model: 'claude-sonnet-4-6', reasoningEffort: effort }),
-      );
-      const body = JSON.parse(fetchImpl.mock.calls[0][1].body as string) as {
-        thinking: { budget_tokens: number };
-      };
-      expect(body.thinking.budget_tokens).toBe(expected);
-    }
+  it('reports a full context window without retrying', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      turnStream({ textParts: ['half'], stopReason: 'model_context_window_exceeded' }),
+    );
+    const client = new AnthropicClient({ apiKey: 'k', fetchImpl });
+    await expect(client.sendTurn(turnReq())).rejects.toThrow(/context window/);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an error event that arrives in the middle of the stream', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      sseResponse([
+        sseLine('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+        sseLine('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'half' } }),
+        sseLine('error', { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
+      ]),
+    );
+    const client = new AnthropicClient({ apiKey: 'k', fetchImpl });
+    await expect(client.sendTurn(turnReq())).rejects.toThrow(/Overloaded/);
   });
 
   it('fires onPhase:calling_tool when a content_block_start tool_use event arrives', async () => {
@@ -436,5 +574,196 @@ describe('AnthropicClient — abort behavior', () => {
     });
     await expect(p).rejects.toMatchObject({ name: 'AbortError' });
     expect(sawPartial).toBe(true);
+  });
+});
+
+describe('AnthropicClient — what a turn spends', () => {
+  const start = sseLine('message_start', { message: { usage: { input_tokens: 700, output_tokens: 1 } } });
+  const truncated = () =>
+    turnStream({ textParts: ['x'], stopReason: 'max_tokens', usage: { input_tokens: 700, output_tokens: 1024 } });
+  const failure = (sent: Promise<unknown>) => sent.then(() => null, (err: unknown) => err);
+
+  it('adds the usage of truncated attempts to the answer', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(truncated())
+      .mockResolvedValueOnce(
+        turnStream({ textParts: ['ok'], stopReason: 'end_turn', usage: { input_tokens: 700, output_tokens: 20 } }),
+      );
+    const res = await new AnthropicClient({ apiKey: 'k', fetchImpl }).sendTurn(turnReq());
+    expect(res.usage).toEqual({ inputTokens: 1400, outputTokens: 1044 });
+    expect(res.contextTokens).toBe(720);
+  });
+
+  it('announces every request with its size and what was spent, and stops when told to', async () => {
+    const fetchImpl = vi.fn(async () => truncated());
+    const beforeRequest = vi.fn(({ maxTokens }: { maxTokens: number }) => {
+      if (maxTokens > 5000) throw new Error('stop here');
+    });
+    const err = await failure(
+      new AnthropicClient({ apiKey: 'k', fetchImpl: fetchImpl as typeof fetch }).sendTurn(turnReq(), { beforeRequest }),
+    );
+    expect(err).toMatchObject({ message: 'stop here' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(beforeRequest.mock.calls.map(([r]) => r)).toMatchObject([
+      { maxTokens: 1024, spent: { inputTokens: 0, outputTokens: 0 } },
+      { maxTokens: 4096, promptTokens: 700, spent: { inputTokens: 700, outputTokens: 1024 } },
+      { maxTokens: 16_384, promptTokens: 700, spent: { inputTokens: 1400, outputTokens: 2048 } },
+    ]);
+    expect(usageOf(err)).toEqual({ inputTokens: 1400, outputTokens: 2048 });
+  });
+
+  it('a truncation error carries the usage of all attempts', async () => {
+    const fetchImpl = vi.fn(async () => truncated());
+    const err = await failure(new AnthropicClient({ apiKey: 'k', fetchImpl: fetchImpl as typeof fetch }).sendTurn(turnReq()));
+    expect(err).toBeInstanceOf(TruncationError);
+    expect(usageOf(err)).toEqual({ inputTokens: 2800, outputTokens: 4096 });
+  });
+
+  it('a refusal carries its final usage, a broken stream an estimate', async () => {
+    const refusal = sseLine('message_delta', { delta: { stop_reason: 'refusal' }, usage: { output_tokens: 33 } });
+    const broken =
+      sseLine('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
+      sseLine('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'a'.repeat(400) } }) +
+      sseLine('error', { error: { message: 'Overloaded' } });
+    for (const [end, usage] of [
+      [refusal, { inputTokens: 700, outputTokens: 33 }],
+      [broken, { inputTokens: 700, outputTokens: 100, estimated: true }],
+    ] as const) {
+      const fetchImpl = vi.fn().mockResolvedValue(sseResponse([start, end]));
+      const err = await failure(new AnthropicClient({ apiKey: 'k', fetchImpl }).sendTurn(turnReq()));
+      expect(usageOf(err)).toEqual(usage);
+    }
+  });
+
+  it('an error in a later tool round carries the finished rounds too', async () => {
+    const abort = new DOMException('aborted', 'AbortError');
+    const beforeRequest = vi.fn();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        turnStream({
+          toolUses: [{ id: 'tu1', name: 'lookup', inputJson: '{}' }],
+          stopReason: 'tool_use',
+          usage: { input_tokens: 700, output_tokens: 50 },
+        }),
+      )
+      .mockRejectedValueOnce(abort);
+    const err = await failure(
+      runTurn({
+        client: new AnthropicClient({ apiKey: 'k', fetchImpl }),
+        system: 'sys',
+        history: [],
+        userBlocks: [{ type: 'text', text: 'hi' }],
+        tools: [{ name: 'lookup', description: 'x', inputSchema: { type: 'object' }, mutating: false }],
+        executor: { execute: async () => ({ ok: true, content: '{}' }) },
+        prompter: { decide: async () => 'allow' },
+        model: 'claude-haiku-4-5',
+        beforeRequest,
+      }),
+    );
+    expect(err).toBe(abort);
+    const second = beforeRequest.mock.calls[1][0] as { promptTokens: number };
+    expect(usageOf(err)).toMatchObject({ outputTokens: 50, estimated: true });
+    expect(usageOf(err).inputTokens).toBeGreaterThan(700);
+    expect(usageOf(err).inputTokens).toBeLessThanOrEqual(700 + second.promptTokens);
+    expect(beforeRequest.mock.calls[1][0]).toMatchObject({
+      promptTokens: 750,
+      spent: { inputTokens: 700, outputTokens: 50 },
+    });
+  });
+
+  describe('when a request ends without its final usage', () => {
+    // jsdom's DOMException is not an Error, a browser's is.
+    const abort = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const text =
+      sseLine('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
+      sseLine('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'a'.repeat(400) } });
+    const brokenBy = (events: string[], err: Error) => {
+      const queue = events.map((e) => new TextEncoder().encode(e));
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(c) {
+            const next = queue.shift();
+            if (next) c.enqueue(next);
+            else c.error(err);
+          },
+        }),
+      );
+    };
+    const opus = turnReq({ model: 'claude-opus-4-7', reasoningEffort: 'high' });
+    const spentBy = async (fetchImpl: unknown, req = opus, signal?: AbortSignal) => {
+      const client = new AnthropicClient({ apiKey: 'k', fetchImpl: fetchImpl as typeof fetch, baseDelayMs: 0 });
+      const err = await failure(client.sendTurn(req, { signal }));
+      expect(err).toBeInstanceOf(Error);
+      return usageOf(err);
+    };
+
+    it.each([
+      ['a cancel', brokenBy([start, text], abort())],
+      ['a network break', brokenBy([start, text], new TypeError('network error'))],
+      ['a stream that just closes', sseResponse([start, text])],
+    ])('%s counts the received text and all the room for thinking', async (_name, response) => {
+      expect(await spentBy(async () => response)).toEqual({
+        inputTokens: 700,
+        outputTokens: 100 + 32_000,
+        estimated: true,
+      });
+    });
+
+    it('counts no thinking when it is off', async () => {
+      const req = turnReq({ model: 'claude-opus-4-7', reasoningEffort: 'off' });
+      expect(await spentBy(async () => brokenBy([start, text], abort()), req)).toEqual({
+        inputTokens: 700,
+        outputTokens: 100,
+        estimated: true,
+      });
+    });
+
+    it.each([
+      ['a cancel', 'with the room for thinking', abort(), 32_000],
+      ['a failed connection', 'only', new TypeError('Failed to fetch'), 0],
+    ])('%s before the answer starts counts the estimated prompt, %s', async (_name, _how, err, outputTokens) => {
+      expect(await spentBy(vi.fn().mockRejectedValue(err))).toEqual({
+        inputTokens: estimateTurnPromptTokens(opus),
+        outputTokens,
+        estimated: true,
+      });
+    });
+
+    it('counts nothing for a request that never left the browser', async () => {
+      const none = { inputTokens: 0, outputTokens: 0 };
+      const controller = new AbortController();
+      controller.abort();
+      expect(await spentBy(vi.fn().mockRejectedValue(abort()), opus, controller.signal)).toEqual(none);
+
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      expect(await spentBy(vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))).toEqual(none);
+    });
+
+    it('counts nothing for an HTTP error answer', async () => {
+      const none = { inputTokens: 0, outputTokens: 0 };
+      expect(await spentBy(async () => new Response('{}', { status: 500 }))).toEqual(none);
+    });
+
+    it('adds the estimate to a truncated first attempt', async () => {
+      const fetchImpl = vi.fn().mockResolvedValueOnce(truncated()).mockRejectedValueOnce(abort());
+      expect(await spentBy(fetchImpl)).toEqual({ inputTokens: 1400, outputTokens: 1024 + 32_000, estimated: true });
+    });
+
+    it('an answer without a stop reason is an error, even when its usage arrived', async () => {
+      const end = sseLine('message_delta', { delta: {}, usage: { output_tokens: 90 } });
+      const client = new AnthropicClient({ apiKey: 'k', fetchImpl: async () => sseResponse([start, text, end]) });
+      const err = await failure(client.sendTurn(opus));
+      expect(err).toBeInstanceOf(NetworkError);
+      expect(usageOf(err)).toEqual({ inputTokens: 700, outputTokens: 90 });
+    });
+  });
+
+  it.each([[400, 1], [413, 1], [500, 3]])('HTTP %i is sent %i time(s)', async (status, times) => {
+    const fetchImpl = vi.fn(async () => new Response('{}', { status }));
+    const client = new AnthropicClient({ apiKey: 'k', fetchImpl: fetchImpl as typeof fetch, maxRetries: 2, baseDelayMs: 0 });
+    await expect(client.sendTurn(turnReq())).rejects.toBeInstanceOf(NetworkError);
+    expect(fetchImpl).toHaveBeenCalledTimes(times);
   });
 });

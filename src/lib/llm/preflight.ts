@@ -1,3 +1,4 @@
+import type { AgentTurnRequest } from './agent';
 import { getModel, type Model } from './models';
 import type { ChatContext, ChatMessage, ContentBlock } from './types';
 
@@ -23,6 +24,10 @@ export function estimateBlockTokens(block: ContentBlock, model: Model): number {
       return textTokens(block.text);
     case 'image':
       return imageTokensFor(block, model);
+    case 'thinking':
+      return textTokens(block.thinking);
+    case 'redacted_thinking':
+      return textTokens(block.data);
     case 'tool_use':
       return textTokens(JSON.stringify(block.input ?? {}));
     case 'tool_result':
@@ -47,6 +52,15 @@ export function estimateRequestTokens(
   const hist = estimateHistoryTokens(ctx.history, model);
   const current = currentUserBlocks.reduce((a, b) => a + estimateBlockTokens(b, model), 0);
   return systemPromptTokens + hist + current;
+}
+
+// For the spend cap, so on the high side: 3 characters a token, tool definitions included.
+export function estimateTurnPromptTokens(req: AgentTurnRequest): number {
+  const model = getModel(req.model);
+  const fixed = textTokens(req.system) + textTokens(JSON.stringify(req.tools));
+  const blocks = req.messages.flatMap((m) => m.blocks);
+  const total = blocks.reduce((a, b) => a + estimateBlockTokens(b, model), fixed);
+  return Math.ceil((total * 4) / 3);
 }
 
 export interface PreflightResult {

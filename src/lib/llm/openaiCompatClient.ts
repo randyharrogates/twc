@@ -1,6 +1,16 @@
 import { type OpenAIMessage } from './conversation';
-import { AuthError, NetworkError, ProviderRateLimitError, TruncationError } from './errors';
+import { addUsage, unfinishedUsage, type SentRequest } from './cost';
+import {
+  AuthError,
+  CUT_OFF_MESSAGE,
+  NetworkError,
+  ProviderRateLimitError,
+  TruncationError,
+  attachUsage,
+  fetchCounted,
+} from './errors';
 import { getModel, isReasoningModel } from './models';
+import { estimateTurnPromptTokens } from './preflight';
 import { iterateSse } from './streaming';
 import type {
   AgentClient,
@@ -65,101 +75,135 @@ export class OpenAICompatClient implements AgentClient {
     let budget = Math.min(initial, cap);
     const reasoning = isReasoningModel(req.model);
     const wireModel = this.apiModelName ?? req.model;
-    for (;;) {
-      // Reasoning-model branch: swap max_tokens → max_completion_tokens and
-      // emit reasoning_effort. Matches claw-code/rust/crates/api/src/providers/
-      // openai_compat.rs:899-923 (skip temperature/top_p, emit reasoning_effort).
-      const body: Record<string, unknown> = {
-        model: wireModel,
-        messages: openaiMessages,
-        stream: true,
-        stream_options: { include_usage: true },
-        tools: req.tools.map(toOpenAIToolDef),
-        tool_choice: 'auto',
-      };
-      if (reasoning) {
-        body.max_completion_tokens = budget;
-        const effort = req.reasoningEffort ?? 'minimal';
-        body.reasoning_effort = effort === 'off' ? 'minimal' : effort;
-      } else {
-        body.max_tokens = budget;
+    let promptTokens = estimateTurnPromptTokens(req);
+    let spent: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+    try {
+      for (;;) {
+        // Reasoning-model branch: swap max_tokens → max_completion_tokens and
+        // emit reasoning_effort. Matches claw-code/rust/crates/api/src/providers/
+        // openai_compat.rs:899-923 (skip temperature/top_p, emit reasoning_effort).
+        const body: Record<string, unknown> = {
+          model: wireModel,
+          messages: openaiMessages,
+          stream: true,
+          stream_options: { include_usage: true },
+          tools: req.tools.map(toOpenAIToolDef),
+          tool_choice: 'auto',
+        };
+        if (reasoning) {
+          body.max_completion_tokens = budget;
+          const effort = req.reasoningEffort ?? 'minimal';
+          body.reasoning_effort = effort === 'off' ? 'minimal' : effort;
+        } else {
+          body.max_tokens = budget;
+        }
+        opts?.beforeRequest?.({ promptTokens, maxTokens: budget, spent });
+        // Reasoning and answer share this budget, so reasoning can use all of it.
+        const sent = { promptTokens, maxTokens: budget, thinkingRoom: reasoning ? budget : 0 };
+        const response = await this.fetchWithRetry(body, sent, opts?.signal);
+        const result = await this.parseTurnStream(response, sent, opts);
+        spent = addUsage(spent, result.usage);
+        if (result.stopReason !== 'max_tokens') {
+          const contextTokens = result.usage.inputTokens + result.usage.outputTokens;
+          return { ...result, usage: spent, contextTokens };
+        }
+        promptTokens = Math.max(promptTokens, result.usage.inputTokens);
+        if (budget >= cap) {
+          throw new TruncationError(this.providerLabel, cap, result.requestId);
+        }
+        budget = Math.min(budget * 4, cap);
+        opts?.onPartialText?.('');
       }
-      const response = await this.fetchWithRetry(body, opts?.signal);
-      const result = await this.parseTurnStream(response, opts);
-      if (result.stopReason !== 'max_tokens') return result;
-      if (budget >= cap) {
-        throw new TruncationError(this.providerLabel, cap, result.requestId);
-      }
-      budget = Math.min(budget * 4, cap);
-      opts?.onPartialText?.('');
+    } catch (err) {
+      attachUsage(err, spent);
+      throw err;
     }
   }
 
-  private async parseTurnStream(response: Response, opts?: SendOptions): Promise<AssistantTurnResult> {
+  private async parseTurnStream(
+    response: Response,
+    sent: SentRequest,
+    opts?: SendOptions,
+  ): Promise<AssistantTurnResult> {
     const requestId = requestIdFromHeaders(response) ?? undefined;
     let accumulatedText = '';
     let lastReportedText: string | null = null;
-    let usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+    let reported: TokenUsage | null = null;
     let rawFinishReason: string | null = null;
+    let sawDone = false;
     interface ToolCallAcc { id: string; name: string; args: string; order: number }
     const toolCalls = new Map<number, ToolCallAcc>();
     let orderCounter = 0;
 
-    for await (const ev of iterateSse(response)) {
-      let parsed: OpenAIStreamEvent;
-      try {
-        parsed = JSON.parse(ev.data) as OpenAIStreamEvent;
-      } catch {
-        continue;
-      }
-      const choice = parsed.choices?.[0];
-      const delta = choice?.delta as
-        | {
-            content?: string | null;
-            tool_calls?: Array<{
-              index?: number;
-              id?: string;
-              type?: string;
-              function?: { name?: string; arguments?: string };
-            }>;
+    // OpenAI sends usage in the last chunk; some servers send a running count before that.
+    const usageSoFar = (): TokenUsage => {
+      if (reported && (rawFinishReason || sawDone)) return reported;
+      const received = [...toolCalls.values()].reduce((n, c) => n + c.args.length, accumulatedText.length);
+      return unfinishedUsage(sent, reported ?? undefined, received);
+    };
+
+    try {
+      for await (const ev of iterateSse(response, () => { sawDone = true; })) {
+        let parsed: OpenAIStreamEvent;
+        try {
+          parsed = JSON.parse(ev.data) as OpenAIStreamEvent;
+        } catch {
+          continue;
+        }
+        const choice = parsed.choices?.[0];
+        const delta = choice?.delta as
+          | {
+              content?: string | null;
+              tool_calls?: Array<{
+                index?: number;
+                id?: string;
+                type?: string;
+                function?: { name?: string; arguments?: string };
+              }>;
+            }
+          | undefined;
+        if (typeof delta?.content === 'string' && delta.content.length > 0) {
+          accumulatedText += delta.content;
+          if (opts?.onPartialText && accumulatedText !== lastReportedText) {
+            lastReportedText = accumulatedText;
+            opts.onPartialText(accumulatedText);
           }
-        | undefined;
-      if (typeof delta?.content === 'string' && delta.content.length > 0) {
-        accumulatedText += delta.content;
-        if (opts?.onPartialText && accumulatedText !== lastReportedText) {
-          lastReportedText = accumulatedText;
-          opts.onPartialText(accumulatedText);
+        }
+        if (delta?.tool_calls) {
+          for (const tc of delta.tool_calls) {
+            const index = tc.index ?? 0;
+            let entry = toolCalls.get(index);
+            const hadName = entry ? entry.name.length > 0 : false;
+            if (!entry) {
+              entry = {
+                id: tc.id ?? `call_${index}`,
+                name: tc.function?.name ?? '',
+                args: '',
+                order: orderCounter++,
+              };
+              toolCalls.set(index, entry);
+            }
+            if (tc.id) entry.id = tc.id;
+            if (tc.function?.name) entry.name = tc.function.name;
+            if (!hadName && entry.name.length > 0) {
+              opts?.onPhase?.({ kind: 'calling_tool', name: entry.name });
+            }
+            if (typeof tc.function?.arguments === 'string') entry.args += tc.function.arguments;
+          }
+        }
+        if (choice?.finish_reason) rawFinishReason = choice.finish_reason;
+        if (parsed.usage) {
+          reported = {
+            inputTokens: parsed.usage.prompt_tokens ?? 0,
+            outputTokens: parsed.usage.completion_tokens ?? 0,
+          };
         }
       }
-      if (delta?.tool_calls) {
-        for (const tc of delta.tool_calls) {
-          const index = tc.index ?? 0;
-          let entry = toolCalls.get(index);
-          const hadName = entry ? entry.name.length > 0 : false;
-          if (!entry) {
-            entry = {
-              id: tc.id ?? `call_${index}`,
-              name: tc.function?.name ?? '',
-              args: '',
-              order: orderCounter++,
-            };
-            toolCalls.set(index, entry);
-          }
-          if (tc.id) entry.id = tc.id;
-          if (tc.function?.name) entry.name = tc.function.name;
-          if (!hadName && entry.name.length > 0) {
-            opts?.onPhase?.({ kind: 'calling_tool', name: entry.name });
-          }
-          if (typeof tc.function?.arguments === 'string') entry.args += tc.function.arguments;
-        }
-      }
-      if (choice?.finish_reason) rawFinishReason = choice.finish_reason;
-      if (parsed.usage) {
-        usage = {
-          inputTokens: parsed.usage.prompt_tokens ?? usage.inputTokens,
-          outputTokens: parsed.usage.completion_tokens ?? usage.outputTokens,
-        };
-      }
+      // Some compatible servers end with [DONE] and never send a finish reason.
+      if (!rawFinishReason && !sawDone) throw new NetworkError(this.providerLabel, CUT_OFF_MESSAGE, requestId);
+    } catch (err) {
+      attachUsage(err, usageSoFar());
+      throw err;
     }
 
     const blocks: AssistantResponseBlock[] = [];
@@ -183,29 +227,35 @@ export class OpenAICompatClient implements AgentClient {
         : rawFinishReason === 'length'
           ? 'max_tokens'
           : 'end_turn';
-    return { blocks, usage, stopReason, requestId };
+    return { blocks, usage: usageSoFar(), stopReason, requestId };
   }
 
-  private async fetchWithRetry(body: unknown, signal?: AbortSignal): Promise<Response> {
+  private async fetchWithRetry(
+    body: unknown,
+    sent: SentRequest,
+    signal?: AbortSignal,
+  ): Promise<Response> {
     let attempt = 0;
     let lastErr: unknown;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.apiKey.length > 0) headers.Authorization = `Bearer ${this.apiKey}`;
     while (attempt <= this.maxRetries) {
       try {
-        const res = await this.fetchImpl(this.baseUrl, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
-          signal,
-        });
+        const send = () =>
+          this.fetchImpl(this.baseUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal,
+          });
+        const res = await fetchCounted(send, sent, signal);
         if (res.ok) return res;
         await handleErrorResponse(res, this.providerLabel);
       } catch (err) {
         lastErr = err;
         if (isAbortError(err)) throw err;
         if (err instanceof AuthError || err instanceof ProviderRateLimitError) throw err;
-        if (!(err instanceof NetworkError)) throw err;
+        if (!(err instanceof NetworkError) || err.rejected) throw err;
         if (attempt >= this.maxRetries) break;
         const delay = this.baseDelayMs * 2 ** attempt;
         await sleep(delay);
@@ -308,9 +358,15 @@ async function handleErrorResponse(res: Response, providerLabel: string): Promis
   }
   if (res.status === 400) {
     const msg = extractMessage(bodyText) ?? `HTTP 400: ${bodyText.slice(0, 200)}`;
-    throw new NetworkError(providerLabel, msg, requestId);
+    throw new NetworkError(providerLabel, msg, requestId, true);
   }
-  throw new NetworkError(providerLabel, `HTTP ${res.status}: ${bodyText.slice(0, 200)}`, requestId);
+  const rejected = res.status !== 408 && res.status !== 409;
+  throw new NetworkError(
+    providerLabel,
+    `HTTP ${res.status}: ${bodyText.slice(0, 200)}`,
+    requestId,
+    rejected,
+  );
 }
 
 function extractMessage(body: string): string | null {

@@ -5,7 +5,9 @@ import {
   NetworkError,
   ProviderRateLimitError,
   TruncationError,
+  usageOf,
 } from '../../lib/llm/errors';
+import { estimateTurnPromptTokens } from '../../lib/llm/preflight';
 import type { AgentTurnRequest } from '../../lib/llm/agent';
 
 const COMPAT_URL = 'https://api.example.test/v1/chat/completions';
@@ -225,5 +227,118 @@ describe('OpenAICompatClient — error taxonomy', () => {
     const client = new OpenAICompatClient({ baseUrl: COMPAT_URL, apiKey: 'k', fetchImpl, maxRetries: 2, baseDelayMs: 0 });
     await expect(client.sendTurn(turnReq())).rejects.toBeInstanceOf(NetworkError);
     expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('OpenAICompatClient — what a turn spends', () => {
+  const answer = (finish: string) =>
+    new Response(
+      `data: ${JSON.stringify({
+        choices: [{ delta: { content: 'x' }, finish_reason: finish }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      })}\n\n`,
+    );
+  const request = {
+    system: 's',
+    messages: [{ role: 'user' as const, blocks: [{ type: 'text' as const, text: 'hi' }] }],
+    tools: [],
+    model: 'gpt-4.1-mini' as const,
+  };
+
+  it('adds up truncated attempts and announces each request', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(answer('length')).mockResolvedValueOnce(answer('stop'));
+    const beforeRequest = vi.fn();
+    const res = await new OpenAICompatClient({ baseUrl: 'https://x.test', fetchImpl }).sendTurn(request, { beforeRequest });
+    expect(res.usage).toEqual({ inputTokens: 20, outputTokens: 10 });
+    expect(beforeRequest.mock.calls[1][0]).toMatchObject({ maxTokens: 4096, spent: { inputTokens: 10, outputTokens: 5 } });
+  });
+
+  describe('when a request ends without its final usage', () => {
+    // jsdom's DOMException is not an Error, a browser's is.
+    const abort = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const reasoning = { ...request, model: 'gpt-5' as const, reasoningEffort: 'high' as const };
+    const text = `data: ${JSON.stringify({ choices: [{ delta: { content: 'a'.repeat(400) } }] })}\n\n`;
+    const brokenBy = (err: Error) => {
+      const queue = [new TextEncoder().encode(text)];
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(c) {
+            const next = queue.shift();
+            if (next) c.enqueue(next);
+            else c.error(err);
+          },
+        }),
+      );
+    };
+    const failureOf = async (fetchImpl: unknown, req: AgentTurnRequest, signal?: AbortSignal) => {
+      const client = new OpenAICompatClient({ baseUrl: COMPAT_URL, fetchImpl: fetchImpl as typeof fetch, baseDelayMs: 0 });
+      const err = await client.sendTurn(req, { signal }).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      return err;
+    };
+
+    it.each([
+      ['a cancel', () => brokenBy(abort())],
+      ['a network break', () => brokenBy(new TypeError('network error'))],
+      ['a stream that just closes', () => sseResponse([text])],
+    ])('%s counts the estimated prompt, the received text and the room for reasoning', async (_name, respond) => {
+      expect(usageOf(await failureOf(async () => respond(), request))).toEqual({
+        inputTokens: estimateTurnPromptTokens(request),
+        outputTokens: 100,
+        estimated: true,
+      });
+      // max_completion_tokens holds reasoning and answer, so it is also the most that can be billed.
+      expect(usageOf(await failureOf(async () => respond(), reasoning))).toEqual({
+        inputTokens: estimateTurnPromptTokens(reasoning),
+        outputTokens: 1024,
+        estimated: true,
+      });
+    });
+
+    it('counts a cancel before the answer starts, but not a request that never left', async () => {
+      const fetchImpl = vi.fn(() => Promise.reject(abort()));
+      expect(usageOf(await failureOf(fetchImpl, reasoning))).toEqual({
+        inputTokens: estimateTurnPromptTokens(reasoning),
+        outputTokens: 1024,
+        estimated: true,
+      });
+      const controller = new AbortController();
+      controller.abort();
+      expect(usageOf(await failureOf(fetchImpl, reasoning, controller.signal))).toEqual({
+        inputTokens: 0,
+        outputTokens: 0,
+      });
+    });
+
+    it('[DONE] without a finish reason is a finished answer', async () => {
+      const client = new OpenAICompatClient({
+        baseUrl: COMPAT_URL,
+        fetchImpl: (async () => sseResponse([text, 'data: [DONE]\n\n'])) as typeof fetch,
+      });
+      const turn = await client.sendTurn(request);
+      expect(turn.stopReason).toBe('end_turn');
+      expect(turn.blocks).toEqual([{ type: 'text', text: 'a'.repeat(400) }]);
+    });
+
+    it('a stream with neither a finish reason nor [DONE] is an error', async () => {
+      expect(await failureOf(async () => sseResponse([text]), request)).toBeInstanceOf(NetworkError);
+    });
+
+    it('estimates a finished answer whose usage never came', async () => {
+      const end = `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`;
+      const client = new OpenAICompatClient({ baseUrl: COMPAT_URL, fetchImpl: async () => sseResponse([text, end]) });
+      expect((await client.sendTurn(request)).usage).toEqual({
+        inputTokens: estimateTurnPromptTokens(request),
+        outputTokens: 100,
+        estimated: true,
+      });
+    });
+  });
+
+  it('does not repeat a request that was answered with HTTP 400', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{}', { status: 400 }));
+    const client = new OpenAICompatClient({ baseUrl: 'https://x.test', fetchImpl: fetchImpl as typeof fetch, baseDelayMs: 0 });
+    await expect(client.sendTurn(request)).rejects.toThrow();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

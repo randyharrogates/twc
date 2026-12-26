@@ -42,6 +42,21 @@ describe('pruneHistory', () => {
     expect(pruned).toEqual(h);
   });
 
+  it.each(['claude-sonnet-4-6', 'claude-opus-4-7'] as const)(
+    'keeps a long %s chat near 120K tokens although its window is 1M',
+    (id) => {
+      const history: ChatMessage[] = Array.from({ length: 20 }, (_, i) => ({
+        id: `m${i}`,
+        role: i % 2 ? 'assistant' : 'user',
+        blocks: [{ type: 'text', text: 'x'.repeat(45_000) }],
+        createdAt: i,
+      }));
+      const out = pruneHistory(history, id);
+      expect(out.length).toBeLessThan(history.length);
+      expect(out[0].id).toBe('__pruned__');
+    },
+  );
+
   it('drops oldest first and preserves the last user→assistant pair', () => {
     const h = [
       longTextMsg('user', 50_000, 'u1'),
@@ -68,5 +83,19 @@ describe('pruneHistory', () => {
     const pruned = pruneHistory(h, 'claude-haiku-4-5');
     const markers = pruned.filter((m) => m.id === '__pruned__');
     expect(markers).toHaveLength(1);
+  });
+
+  it('starts the pruned history with a user message and never with an orphaned tool_result', () => {
+    const h = [
+      longTextMsg('user', 60_000, 'u1'),
+      longTextMsg('assistant', 60_000, 'a1'),
+      longTextMsg('user', 10, 'u2'),
+      msg('assistant', [{ type: 'tool_use', id: 't1', name: 'x', input: {} }], 'a2'),
+      msg('user', [{ type: 'tool_result', toolUseId: 't1', content: [{ type: 'text', text: 'y'.repeat(400_000) }] }], 'r2'),
+      longTextMsg('assistant', 30_000, 'a3'),
+    ];
+    const pruned = pruneHistory(h, 'claude-haiku-4-5');
+    expect(pruned.map((m) => m.id)).toEqual(['__pruned__', 'u2', 'a2', 'r2', 'a3']);
+    expect(pruned[0].role).toBe('user');
   });
 });

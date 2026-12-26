@@ -3,7 +3,8 @@ export interface SseEvent {
   data: string;
 }
 
-export async function* iterateSse(response: Response): AsyncIterable<SseEvent> {
+// `[DONE]` is not passed on as an event; `onDone` hears about it.
+export async function* iterateSse(response: Response, onDone?: () => void): AsyncIterable<SseEvent> {
   const body = response.body;
   if (!body) return;
   const reader = body.getReader();
@@ -15,7 +16,7 @@ export async function* iterateSse(response: Response): AsyncIterable<SseEvent> {
       if (value) buffer += decoder.decode(value, { stream: true });
       if (done) {
         buffer += decoder.decode();
-        for (const ev of drainEvents(buffer, true)) yield ev;
+        for (const ev of drainEvents(buffer, true, onDone)) yield ev;
         return;
       }
       let terminator = findTerminator(buffer);
@@ -23,7 +24,8 @@ export async function* iterateSse(response: Response): AsyncIterable<SseEvent> {
         const raw = buffer.slice(0, terminator.index);
         buffer = buffer.slice(terminator.index + terminator.length);
         const parsed = parseEvent(raw);
-        if (parsed && parsed.data !== '[DONE]') yield parsed;
+        if (parsed?.data === '[DONE]') onDone?.();
+        else if (parsed) yield parsed;
         terminator = findTerminator(buffer);
       }
     }
@@ -32,19 +34,21 @@ export async function* iterateSse(response: Response): AsyncIterable<SseEvent> {
   }
 }
 
-function* drainEvents(buffer: string, final: boolean): Generator<SseEvent> {
+function* drainEvents(buffer: string, final: boolean, onDone?: () => void): Generator<SseEvent> {
   let remaining = buffer;
   let terminator = findTerminator(remaining);
   while (terminator !== null) {
     const raw = remaining.slice(0, terminator.index);
     remaining = remaining.slice(terminator.index + terminator.length);
     const parsed = parseEvent(raw);
-    if (parsed && parsed.data !== '[DONE]') yield parsed;
+    if (parsed?.data === '[DONE]') onDone?.();
+    else if (parsed) yield parsed;
     terminator = findTerminator(remaining);
   }
   if (final && remaining.trim().length > 0) {
     const parsed = parseEvent(remaining);
-    if (parsed && parsed.data !== '[DONE]') yield parsed;
+    if (parsed?.data === '[DONE]') onDone?.();
+    else if (parsed) yield parsed;
   }
 }
 

@@ -51,9 +51,9 @@
   writes to the clipboard via `navigator.clipboard.writeText`; the button label
   flips to "Copied" for ~1.5 s.
 
-## Three-way provider branching — don't two-way this anymore
+## Three-way provider branching
 
-`Provider` is now `'anthropic' | 'openai' | 'local'`. Any new code that picks a
+`Provider` is `'anthropic' | 'openai' | 'local'`. Any new code that picks a
 provider, labels one, or constructs a client must handle all three branches —
 two-way ternaries are a regression that breaks the local path silently. Use the
 canonical patterns in [`chat/ChatPanel.tsx`](chat/ChatPanel.tsx) (client

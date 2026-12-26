@@ -27,8 +27,7 @@ persisted** — only the salt, iteration count, and an encrypted probe (stored o
 `settings.vault`) so `unlock(passphrase)` can verify a candidate. Ciphertext is a
 tagged string: `enc.v1.<iv>.<ct>`. The `'local'` provider's optional API key
 flows through the same vault pipeline when set; when blank, no header is sent
-and there's nothing for the vault to protect. The pattern uses the same PBKDF2-SHA256 + AES-GCM
-parameters as a prior project. Files:
+and there's nothing for the vault to protect. Files:
 [`src/lib/crypto.ts`](src/lib/crypto.ts), [`src/lib/keyVault.ts`](src/lib/keyVault.ts),
 [`src/components/SecurityPanel.tsx`](src/components/SecurityPanel.tsx),
 [`src/components/UnlockDialog.tsx`](src/components/UnlockDialog.tsx).
@@ -43,7 +42,7 @@ parameters as a prior project. Files:
   llama.cpp server) — see [`src/lib/llm/localClient.ts`](src/lib/llm/localClient.ts)
   and the README "Run with Ollama" section.
 
-No backend, no auth, no network calls, no API keys in code.
+No backend and no accounts. The only network calls are to the model provider the user chose, and Google Fonts. No API keys in code.
 
 ## Money invariant — critical
 
@@ -116,47 +115,15 @@ From this (parent) cwd, `twc-agent/` is out of scope:
   subfolder's skill and slash commands remain committed under the
   parent's blanket `.claude/` ignore.
 
-## Skills
+## Checking your work
 
-Repo-local skills in `.claude/skills/`:
-
-- `qthink`              — ultra-deep plan-mode evaluation; absorbs the "read project docs" and "validate plan" steps
-- `qcode`               — TDD implementation with lint/test/build gates
-- `qcheck`              — skeptical senior-engineer review (folds function- and test-level checks)
-- `qtest`               — validate test placement mirrors `src/**` under `src/test/`
-- `review-function`     — Writing-Functions checklist applied to a function
-- `review-test`         — Writing-Tests checklist applied to a test
-- `add-split-mode`      — checklist for introducing a new `SplitMode`
-- `add-llm-provider`    — checklist for wiring a real LLM provider behind `AgentClient`
-- `commit`              — Conventional Commits helper (never commits without explicit instruction)
-
-## Commands
-
-Repo-local commands in `.claude/commands/`:
-
-- `/qpullrequest <base-branch> [TRU-####]` — generate a PR body from `base-branch..HEAD`, saves to `pr_message.md`
-- `/qchangelog [base-branch]` — generate a CHANGELOG entry from the branch diff, prepended to `CHANGELOG.md`
-
-## Agents
-
-Repo-local agents in `.claude/agents/`:
-
-- `code-quality-reviewer` — skeptical senior-architect review of recent changes against TWC invariants
+`npm run verify` (skill: `.claude/skills/verify`) proves the built app works. Work on a branch and hand it to Jarvis, who has it reviewed afresh and pushes to `staging`; `main` moves only when Randy asks.
 
 ## Reference repositories — LLM / agent framework
 
-**`/Users/randychan/git/claw-code` is TWC's LLM / agent framework of record.**
-
-Any work that touches the `AgentClient` interface, adds a real provider, introduces
-tool use, multi-turn conversation, streaming, or any agentic loop MUST:
-
-1. Read claw-code's `README.md`, `PHILOSOPHY.md`, and the relevant module under
-   `rust/crates/` or `src/` BEFORE designing the change.
-2. Cite the specific claw-code files / sections that informed the design in the
-   plan, commit message, and any design note.
-3. Prefer claw-code patterns over local re-invention. If a pattern from claw-code
-   clearly does not fit TWC's browser-only, frontend-only constraints, state that
-   explicitly in the design note with the reason.
+The agent loop follows claw-code (https://github.com/ultraworkers/claw-code). Read the
+relevant part before changing the loop or adding tool use, prefer its patterns, and give the reason in the
+commit message when you deviate.
 
 TWC's `AgentClient` interface (`src/lib/llm/agent.ts`) exposes a single turn-level
 method: `sendTurn(AgentTurnRequest) → Promise<AssistantTurnResult>`. A turn yields

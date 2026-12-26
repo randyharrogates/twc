@@ -1,4 +1,6 @@
 import type { CurrencyCode, Member } from '../../types';
+import { addUsage } from './cost';
+import { attachUsage } from './errors';
 import type {
   AgentPhase,
   ContentBlock,
@@ -9,7 +11,13 @@ import type {
 } from './types';
 import type { ToolSpec } from './tools/registry';
 
+export type ThinkingBlock = Extract<
+  ContentBlock,
+  { type: 'thinking' | 'redacted_thinking' }
+>;
+
 export type AssistantResponseBlock =
+  | ThinkingBlock
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown };
 
@@ -17,7 +25,10 @@ export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens';
 
 export interface AssistantTurnResult {
   blocks: AssistantResponseBlock[];
+  // Summed over truncated attempts.
   usage: TokenUsage;
+  // Input plus output of the last attempt: the least the next round has to send.
+  contextTokens?: number;
   stopReason: StopReason;
   requestId?: string;
 }
@@ -86,6 +97,7 @@ export interface RunTurnOpts {
   model: ModelId;
   onPartialText?: (t: string) => void;
   onPhase?: (phase: AgentPhase) => void;
+  beforeRequest?: SendOptions['beforeRequest'];
   signal?: AbortSignal;
   maxIterations?: number;
   reasoningEffort?: ReasoningEffort;
@@ -120,7 +132,8 @@ export async function runTurn(opts: RunTurnOpts): Promise<AgentTurnResult> {
     ...opts.history,
     { role: 'user', blocks: opts.userBlocks },
   ];
-  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+  let usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+  let contextTokens = 0;
   const toolTrace: AgentTurnResult['toolTrace'] = [];
   let lastStopReason: StopReason = 'end_turn';
   let truncatedOutput = false;
@@ -128,85 +141,96 @@ export async function runTurn(opts: RunTurnOpts): Promise<AgentTurnResult> {
 
   opts.onPhase?.({ kind: 'starting' });
 
-  for (let iter = 0; iter < maxIterations; iter++) {
-    opts.onPhase?.({ kind: 'thinking' });
-    const turn = await opts.client.sendTurn(
-      {
-        system: opts.system,
-        messages: messages.slice(),
-        tools: opts.tools,
-        model: opts.model,
-        reasoningEffort: opts.reasoningEffort,
-      },
-      {
-        signal: opts.signal,
-        onPartialText: opts.onPartialText,
-        onPhase: opts.onPhase,
-      },
-    );
-    usage.inputTokens += turn.usage.inputTokens;
-    usage.outputTokens += turn.usage.outputTokens;
-    lastStopReason = turn.stopReason;
+  try {
+    for (let iter = 0; iter < maxIterations; iter++) {
+      opts.onPhase?.({ kind: 'thinking' });
+      const turn = await opts.client.sendTurn(
+        {
+          system: opts.system,
+          messages: messages.slice(),
+          tools: opts.tools,
+          model: opts.model,
+          reasoningEffort: opts.reasoningEffort,
+        },
+        {
+          signal: opts.signal,
+          onPartialText: opts.onPartialText,
+          onPhase: opts.onPhase,
+          beforeRequest: (r) =>
+            opts.beforeRequest?.({
+              ...r,
+              promptTokens: Math.max(r.promptTokens, contextTokens),
+              spent: addUsage(usage, r.spent),
+            }),
+        },
+      );
+      usage = addUsage(usage, turn.usage);
+      contextTokens = turn.contextTokens ?? 0;
+      lastStopReason = turn.stopReason;
 
-    messages.push({ role: 'assistant', blocks: assistantToContentBlocks(turn.blocks) });
+      messages.push({ role: 'assistant', blocks: turn.blocks });
 
-    if (turn.stopReason === 'max_tokens') {
-      truncatedOutput = true;
-      break;
-    }
+      if (turn.stopReason === 'max_tokens') {
+        truncatedOutput = true;
+        break;
+      }
 
-    const toolUses = turn.blocks.filter(
-      (b): b is Extract<AssistantResponseBlock, { type: 'tool_use' }> => b.type === 'tool_use',
-    );
-    if (toolUses.length === 0) break;
+      const toolUses = turn.blocks.filter(
+        (b): b is Extract<AssistantResponseBlock, { type: 'tool_use' }> => b.type === 'tool_use',
+      );
+      if (toolUses.length === 0) break;
 
-    const resultBlocks: ContentBlock[] = [];
-    for (const tu of toolUses) {
-      const spec = toolByName.get(tu.name);
-      const mutating = spec?.mutating ?? false;
-      opts.onPhase?.({ kind: 'calling_tool', name: tu.name });
+      const resultBlocks: ContentBlock[] = [];
+      for (const tu of toolUses) {
+        const spec = toolByName.get(tu.name);
+        const mutating = spec?.mutating ?? false;
+        opts.onPhase?.({ kind: 'calling_tool', name: tu.name });
 
-      let resolved: { output: string; isError: boolean };
-      if (!spec) {
-        resolved = { output: `Unknown tool: ${tu.name}`, isError: true };
-      } else if (mutating) {
-        const decision = await opts.prompter.decide({
-          tool: tu.name,
-          input: tu.input,
-          mutating: true,
-        });
-        if (decision === 'deny') {
-          resolved = {
-            output: `User denied the ${tu.name} request. Explain your reasoning in assistantText or propose alternatives.`,
-            isError: true,
-          };
+        let resolved: { output: string; isError: boolean };
+        if (!spec) {
+          resolved = { output: `Unknown tool: ${tu.name}`, isError: true };
+        } else if (mutating) {
+          const decision = await opts.prompter.decide({
+            tool: tu.name,
+            input: tu.input,
+            mutating: true,
+          });
+          if (decision === 'deny') {
+            resolved = {
+              output: `User denied the ${tu.name} request. Explain your reasoning in assistantText or propose alternatives.`,
+              isError: true,
+            };
+          } else {
+            resolved = await runExecutor(opts.executor, tu.name, tu.input);
+          }
         } else {
           resolved = await runExecutor(opts.executor, tu.name, tu.input);
         }
-      } else {
-        resolved = await runExecutor(opts.executor, tu.name, tu.input);
+
+        opts.onPhase?.({ kind: 'tool_done', name: tu.name, ok: !resolved.isError });
+        toolTrace.push({
+          id: tu.id,
+          name: tu.name,
+          input: tu.input,
+          output: resolved.output,
+          isError: resolved.isError,
+        });
+        resultBlocks.push({
+          type: 'tool_result',
+          toolUseId: tu.id,
+          content: [{ type: 'text', text: resolved.output }],
+          isError: resolved.isError,
+        });
       }
+      messages.push({ role: 'user', blocks: resultBlocks });
 
-      opts.onPhase?.({ kind: 'tool_done', name: tu.name, ok: !resolved.isError });
-      toolTrace.push({
-        id: tu.id,
-        name: tu.name,
-        input: tu.input,
-        output: resolved.output,
-        isError: resolved.isError,
-      });
-      resultBlocks.push({
-        type: 'tool_result',
-        toolUseId: tu.id,
-        content: [{ type: 'text', text: resolved.output }],
-        isError: resolved.isError,
-      });
+      if (iter === maxIterations - 1) {
+        truncatedLoop = true;
+      }
     }
-    messages.push({ role: 'user', blocks: resultBlocks });
-
-    if (iter === maxIterations - 1) {
-      truncatedLoop = true;
-    }
+  } catch (err) {
+    attachUsage(err, usage);
+    throw err;
   }
 
   const finalText = collectFinalText(messages);
@@ -235,14 +259,6 @@ async function runExecutor(
     const message = err instanceof Error ? err.message : String(err);
     return { output: `Tool execution threw: ${message}`, isError: true };
   }
-}
-
-function assistantToContentBlocks(blocks: AssistantResponseBlock[]): ContentBlock[] {
-  return blocks.map((b) =>
-    b.type === 'text'
-      ? ({ type: 'text', text: b.text } as ContentBlock)
-      : ({ type: 'tool_use', id: b.id, name: b.name, input: b.input } as ContentBlock),
-  );
 }
 
 function collectFinalText(messages: AgentMessage[]): string {

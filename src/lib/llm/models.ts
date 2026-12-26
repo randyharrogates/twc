@@ -8,17 +8,24 @@ import type { Provider } from '../policy';
 // is_reasoning_model() helper this mirrors.
 export type ReasoningKind = 'none' | 'intrinsic' | 'optional';
 
+// How a Claude model takes its thinking setting: 'budget' models need
+// `budget_tokens`, 'adaptive' models take `adaptive` plus an effort level.
+export type ClaudeThinking = 'budget' | 'adaptive';
+
 export interface Model {
   id: ModelId;
   provider: Provider;
   displayName: string;
   contextWindowTokens: number;
+  // Older turns are hidden above this size: every message pays for the whole history again.
+  historyBudgetTokens?: number;
   maxOutputTokens: number;
   supportsVision: boolean;
   priceInputMicrosPerMillion: number;
   priceOutputMicrosPerMillion: number;
   imageFlatTokens: number;
   reasoningKind: ReasoningKind;
+  claudeThinking?: ClaudeThinking;
   lastVerifiedIso: string;
 }
 
@@ -34,33 +41,38 @@ const STATIC_MODELS: Record<Exclude<ModelId, 'local'>, Model> = {
     priceOutputMicrosPerMillion: 5_000_000,
     imageFlatTokens: 1590,
     reasoningKind: 'optional',
-    lastVerifiedIso: '2026-04-19',
+    claudeThinking: 'budget',
+    lastVerifiedIso: '2026-12-27',
   },
   'claude-sonnet-4-6': {
     id: 'claude-sonnet-4-6',
     provider: 'anthropic',
     displayName: 'Claude Sonnet 4.6',
-    contextWindowTokens: 200_000,
-    maxOutputTokens: 64_000,
+    contextWindowTokens: 1_000_000,
+    historyBudgetTokens: 120_000,
+    maxOutputTokens: 128_000,
     supportsVision: true,
     priceInputMicrosPerMillion: 3_000_000,
     priceOutputMicrosPerMillion: 15_000_000,
     imageFlatTokens: 1590,
     reasoningKind: 'optional',
-    lastVerifiedIso: '2026-04-19',
+    claudeThinking: 'adaptive',
+    lastVerifiedIso: '2026-12-27',
   },
   'claude-opus-4-7': {
     id: 'claude-opus-4-7',
     provider: 'anthropic',
     displayName: 'Claude Opus 4.7',
-    contextWindowTokens: 200_000,
+    contextWindowTokens: 1_000_000,
+    historyBudgetTokens: 120_000,
     maxOutputTokens: 128_000,
     supportsVision: true,
-    priceInputMicrosPerMillion: 15_000_000,
-    priceOutputMicrosPerMillion: 75_000_000,
-    imageFlatTokens: 1590,
+    priceInputMicrosPerMillion: 5_000_000,
+    priceOutputMicrosPerMillion: 25_000_000,
+    imageFlatTokens: 4784,
     reasoningKind: 'optional',
-    lastVerifiedIso: '2026-04-19',
+    claudeThinking: 'adaptive',
+    lastVerifiedIso: '2026-12-27',
   },
   'gpt-4.1-mini': {
     id: 'gpt-4.1-mini',
@@ -228,4 +240,15 @@ export function thinkingBudgetFor(effort: ReasoningEffort): number | null {
     case 'high':
       return 32_000;
   }
+}
+
+// Room for thinking that a Claude request adds to max_tokens, on top of the answer.
+export function thinkingHeadroomFor(id: ModelId, effort: ReasoningEffort): number {
+  return getModel(id).claudeThinking ? (thinkingBudgetFor(effort) ?? 0) : 0;
+}
+
+// Claude has no 'minimal' effort level; `low` is its lowest.
+export function claudeEffortFor(effort: ReasoningEffort): 'low' | 'medium' | 'high' | null {
+  if (effort === 'off') return null;
+  return effort === 'minimal' ? 'low' : effort;
 }
