@@ -227,6 +227,8 @@ function strippedBlocks(blocks: ContentBlock[]): ContentBlock[] {
   return blocks.map((b) => (b.type === 'image' ? { ...b, base64: '' } : b));
 }
 
+const STORAGE_KEY = 'twc-v1';
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
@@ -730,8 +732,23 @@ export const useAppStore = create<AppState>()(
       },
     }),
     {
-      name: 'twc-v1',
+      name: STORAGE_KEY,
       version: 9,
+      // Runs on load, and again whenever another tab saves.
+      merge: (persisted, current) => {
+        const next = { ...current, ...(persisted as Partial<AppState>) };
+        // Which group is open, and history the user chose not to save, belong to this tab.
+        if (current.activeGroupId && next.groups[current.activeGroupId]) {
+          next.activeGroupId = current.activeGroupId;
+        }
+        if (!next.policy.persistHistory) next.conversations = current.conversations;
+        // The unlocked key is no use for a vault that was wiped or replaced elsewhere.
+        if (next.settings.vault?.salt !== current.settings.vault?.salt) {
+          keyVault.lock();
+          next.vaultUnlocked = false;
+        }
+        return next;
+      },
       partialize: (s) => ({
         groups: s.groups,
         groupOrder: s.groupOrder,
@@ -854,6 +871,12 @@ export const useAppStore = create<AppState>()(
     },
   ),
 );
+
+// Without this a tab keeps its old copy and writes it back over newer changes.
+// Rehydrating does not save, so tabs do not answer each other.
+window.addEventListener('storage', (event) => {
+  if (event.key === STORAGE_KEY && event.newValue !== null) void useAppStore.persist.rehydrate();
+});
 
 function draftToExpenseInput(d: ExpenseDraft): ExpenseInput {
   return {

@@ -104,7 +104,7 @@ async function firstVisit({ page, shot, phone, app }) {
   await page.goto(app);
 }
 
-async function splitATrip({ page, context, shot }) {
+async function splitATrip({ page, context, shot, app }) {
   await createGroup(page, ['Ari', 'Bo', 'Cy']);
   await addExpense(page, { what: 'Noodle dinner', amount: '90.00', payer: 'Ari' });
   await addExpense(page, { what: 'Train tickets', amount: '3000', currency: 'JPY', rate: '0.01', payer: 'Bo' });
@@ -144,6 +144,12 @@ async function splitATrip({ page, context, shot }) {
   await page.reload();
   await bring(page, 'settlement');
   await until(tail, expected, 'data after a reload');
+
+  const other = await context.newPage();
+  await other.goto(app);
+  await createGroup(other, []);
+  await page.getByText('2 groups', { exact: true }).waitFor();
+  await other.close();
 }
 
 // A 1x1 PNG standing in for a receipt photo.
