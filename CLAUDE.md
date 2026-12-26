@@ -66,7 +66,10 @@ npm run build       # tsc -b && vite build
 npm run test        # vitest run
 npm run test:watch  # vitest (watch mode)
 npm run lint        # eslint .
+npm run verify      # build, then check the app in a browser (.claude/skills/verify)
 ```
+
+Read before changing behaviour, look or data handling: [PRODUCT](docs/PRODUCT.md) · [DESIGN](docs/DESIGN.md) · [SECURITY](docs/SECURITY.md).
 
 ## Git & docs
 
