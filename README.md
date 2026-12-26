@@ -168,7 +168,7 @@ All providers are wired via direct `fetch` — no SDK. Models and prices live in
 
 | Provider      | Models                                                | Streaming | Tool use | Thinking / reasoning                                                              |
 | ------------- | ----------------------------------------------------- | :-------: | :------: | --------------------------------------------------------------------------------- |
-| **Anthropic** | Claude Haiku 4.5, Sonnet 4.6, Opus 4.7                |     ✔     |    ✔     | Optional extended thinking via `thinking: { budget_tokens }`                      |
+| **Anthropic** | Claude Haiku 4.5, Sonnet 4.6, Opus 4.7                |     ✔     |    ✔     | Optional thinking: a token budget on Haiku 4.5, adaptive thinking plus effort on the others|
 | **OpenAI**    | GPT-5, GPT-5 mini, GPT-4.1, GPT-4.1 mini, GPT-4o mini |     ✔     |    ✔     | Intrinsic reasoning on GPT-5 family (`reasoning_effort`, `max_completion_tokens`) |
 | **Local**     | Any tag your server exposes (`qwen2.5-vl:7b`, `llama3.2-vision:11b`, etc.) | ✔ | ✔ | Whatever the model does — TWC just forwards the OpenAI-compat call |
 
@@ -182,7 +182,7 @@ full walkthrough — origin allow-list, browser compatibility, security trade-of
 | Rail                       | Detail                                                                                                                    |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Rate limiter               | 10 requests / minute and 100 / hour (defaults, configurable). Persists across reloads so refresh cannot bypass.           |
-| Spend caps                 | Per-day and per-month µUSD caps checked against `costTracker` before every send.                                          |
+| Spend caps                 | Per-day and per-month µUSD caps checked against `costTracker` before every request.                                        |
 | Image consent              | One-time per-provider modal before the first image upload; explains what bytes are sent.                                  |
 | Magic-byte MIME check      | JPEG / PNG / WebP enforced by both declared MIME _and_ actual header bytes.                                               |
 | Preflight                  | Estimates tokens and rejects over-context-window or >5 MB encoded-image requests without spending a quota.                |

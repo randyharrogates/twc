@@ -12,15 +12,23 @@ import {
   LocalEndpointUnreachableError,
   NetworkError,
   ProviderRateLimitError,
+  SpendCapError,
   TruncationError,
   VaultLockedError,
+  usageOf,
 } from '../../lib/llm/errors';
 import { keyVault } from '../../lib/keyVault';
 import { UnlockDialog } from '../UnlockDialog';
 import { buildAgentSystemPrompt } from '../../lib/llm/prompt';
 import { preflight, estimateCostMicros } from '../../lib/llm/preflight';
 import { pruneHistory } from '../../lib/llm/conversation';
-import { getModel, MODELS, DEFAULT_MODEL_ID, setLocalModelRuntime } from '../../lib/llm/models';
+import {
+  getModel,
+  MODELS,
+  DEFAULT_MODEL_ID,
+  setLocalModelRuntime,
+  thinkingHeadroomFor,
+} from '../../lib/llm/models';
 import { evaluatePolicy, type Provider } from '../../lib/policy';
 import { usageToMicroUsd } from '../../lib/llm/cost';
 import { createAgentExecutor, primaryToolSpecs } from '../../lib/llm/tools/registry';
@@ -165,6 +173,8 @@ export function ChatPanel({
       planModeForTurn,
     );
     const systemTokens = Math.ceil(systemText.length / 4);
+    // The size checks below use the history as it is sent.
+    const history = rehydrateHistoryBlocks(pruneHistory(conversation.messages, model.id));
     const maxResponseTokens = 1024;
 
     const pre = preflight(
@@ -173,7 +183,7 @@ export function ChatPanel({
         members: group.members,
         baseCurrency: group.baseCurrency,
         rateHints: group.rateHints,
-        history: conversation.messages,
+        history,
         model: modelId as keyof typeof MODELS,
       },
       systemTokens,
@@ -184,7 +194,9 @@ export function ChatPanel({
       return { kind: 'deferred' };
     }
 
-    const estCost = estimateCostMicros(pre.estimatedPromptTokens, maxResponseTokens, model);
+    const firstMaxTokens =
+      maxResponseTokens + thinkingHeadroomFor(model.id, settings.reasoningEffort);
+    const estCost = estimateCostMicros(pre.estimatedPromptTokens, firstMaxTokens, model);
     const sendDecision = evaluatePolicy(
       { kind: 'sendMessage', provider, estCostMicros: estCost },
       store.getState().policy,
@@ -265,8 +277,6 @@ export function ChatPanel({
                 maxRetries: settings.retryConfig.maxRetries,
                 baseDelayMs: settings.retryConfig.baseDelayMs,
               });
-      const pruned = pruneHistory(conversation.messages, modelId as keyof typeof MODELS);
-      const history = rehydrateHistoryBlocks(pruned);
       const executor = createAgentExecutor(group, {
         addMember: (gid, name) => store.getState().addMember(gid, name),
         ratePrompter: {
@@ -291,6 +301,16 @@ export function ChatPanel({
         },
         model: modelId as keyof typeof MODELS,
         reasoningEffort: settings.reasoningEffort,
+        beforeRequest: ({ promptTokens, maxTokens, spent }) => {
+          const next = estimateCostMicros(promptTokens, maxTokens, model);
+          const decision = evaluatePolicy(
+            { kind: 'sendMessage', provider, estCostMicros: usageToMicroUsd(spent, model) + next },
+            store.getState().policy,
+            store.getState().costTracker,
+            Date.now(),
+          );
+          if (!decision.allow) throw new SpendCapError(decision.reason);
+        },
         onPartialText: (t) =>
           setPending((p) =>
             p
@@ -322,7 +342,11 @@ export function ChatPanel({
       const elapsedMs = Math.round(performance.now() - turnStartedAt);
 
       // Persist assistant messages + tool_result messages (skip the echoed history prefix)
-      const newMessages = turn.messages.slice(history.length + 1);
+      // Thinking is only needed inside the tool loop that just ended, so it is not stored.
+      const newMessages = turn.messages.slice(history.length + 1).map((m) => ({
+        ...m,
+        blocks: m.blocks.filter((b) => b.type !== 'thinking' && b.type !== 'redacted_thinking'),
+      }));
       const submit = extractSubmitDrafts(turn.toolTrace);
       const drafts = submit?.drafts ?? null;
       const submitText = submit?.assistantText ?? '';
@@ -383,9 +407,14 @@ export function ChatPanel({
       }
       return { kind: 'sent' };
     } catch (err) {
+      const replyId = newId();
+      const spent = usageOf(err);
+      if (spent.inputTokens > 0 || spent.outputTokens > 0) {
+        store.getState().recordCost(replyId, spent, model.id, Date.now());
+      }
       if (err instanceof Error && err.name === 'AbortError') {
         store.getState().appendMessage(group.id, {
-          id: newId(),
+          id: replyId,
           role: 'assistant',
           blocks: [{ type: 'text', text: '(cancelled)' }],
           createdAt: Date.now(),
@@ -395,7 +424,7 @@ export function ChatPanel({
       const message = formatErrorMessage(err);
       setError(message);
       store.getState().appendMessage(group.id, {
-        id: newId(),
+        id: replyId,
         role: 'assistant',
         blocks: [{ type: 'text', text: message }],
         createdAt: Date.now(),

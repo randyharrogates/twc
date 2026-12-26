@@ -8,6 +8,7 @@ import {
   isReasoningModel,
   resetLocalModelRuntime,
   setLocalModelRuntime,
+  claudeEffortFor,
   supportsOptionalThinking,
   thinkingBudgetFor,
 } from '../../lib/llm/models';
@@ -180,5 +181,29 @@ describe('reasoning-model helpers', () => {
     for (const [effort, expected] of table) {
       expect(thinkingBudgetFor(effort)).toBe(expected);
     }
+  });
+
+  it('every Claude model that can think says how, and no other model does', () => {
+    for (const id of MODEL_IDS) {
+      expect(getModel(id).claudeThinking !== undefined).toBe(supportsOptionalThinking(id));
+    }
+  });
+
+  it('claudeEffortFor returns only levels the Claude API knows', () => {
+    expect(claudeEffortFor('off')).toBeNull();
+    expect(claudeEffortFor('minimal')).toBe('low');
+    expect(claudeEffortFor('high')).toBe('high');
+  });
+
+  it.each([
+    ['claude-haiku-4-5', 200_000, 64_000, 1, 5],
+    ['claude-sonnet-4-6', 1_000_000, 128_000, 3, 15],
+    ['claude-opus-4-7', 1_000_000, 128_000, 5, 25],
+  ] as const)('%s has the documented limits and prices', (id, context, output, usdIn, usdOut) => {
+    const m = getModel(id);
+    expect(m.contextWindowTokens).toBe(context);
+    expect(m.maxOutputTokens).toBe(output);
+    expect(m.priceInputMicrosPerMillion).toBe(usdIn * 1_000_000);
+    expect(m.priceOutputMicrosPerMillion).toBe(usdOut * 1_000_000);
   });
 });

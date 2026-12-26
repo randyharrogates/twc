@@ -39,10 +39,10 @@ describe('usageToMicroUsd', () => {
     expect(usageToMicroUsd({ inputTokens: 1, outputTokens: 1 }, m)).toBe(1 + 5);
   });
 
-  it('matches Claude Opus 4.7 at 10k/2k (15k + 150k micros)', () => {
+  it('matches Claude Opus 4.7 at 10k/2k (50k + 50k micros)', () => {
     const m = MODELS['claude-opus-4-7'];
     const usage = { inputTokens: 10_000, outputTokens: 2000 };
-    expect(usageToMicroUsd(usage, m)).toBe(10_000 * 15 + 2_000 * 75);
+    expect(usageToMicroUsd(usage, m)).toBe(10_000 * 5 + 2_000 * 25);
   });
 
   it('microUsdToUsd is a pure float divide', () => {

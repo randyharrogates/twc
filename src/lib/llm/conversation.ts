@@ -3,7 +3,13 @@ import { estimateMessageTokens } from './preflight';
 import type { ChatMessage, ContentBlock, ModelId } from './types';
 
 export interface AnthropicContentBlock {
-  type: 'text' | 'image' | 'tool_use' | 'tool_result';
+  type:
+    | 'text'
+    | 'image'
+    | 'thinking'
+    | 'redacted_thinking'
+    | 'tool_use'
+    | 'tool_result';
   [key: string]: unknown;
 }
 
@@ -33,6 +39,10 @@ export function blockToAnthropic(block: ContentBlock): AnthropicContentBlock {
         type: 'image',
         source: { type: 'base64', media_type: block.mediaType, data: block.base64 },
       };
+    case 'thinking':
+      return { type: 'thinking', thinking: block.thinking, signature: block.signature };
+    case 'redacted_thinking':
+      return { type: 'redacted_thinking', data: block.data };
     case 'tool_use':
       return { type: 'tool_use', id: block.id, name: block.name, input: block.input };
     case 'tool_result':
@@ -51,7 +61,7 @@ export function blocksToAnthropicContent(blocks: ContentBlock[]): AnthropicConte
 
 const DROPPED_MARKER: ChatMessage = {
   id: '__pruned__',
-  role: 'assistant',
+  role: 'user',
   blocks: [{ type: 'text', text: '(earlier conversation hidden to stay under the context window)' }],
   createdAt: 0,
 };
@@ -63,18 +73,27 @@ export function pruneHistory(
 ): ChatMessage[] {
   if (history.length === 0) return history;
   const model = getModel(modelId);
-  const budget = Math.floor(model.contextWindowTokens * softBudgetRatio);
+  const budget = Math.min(
+    Math.floor(model.contextWindowTokens * softBudgetRatio),
+    model.historyBudgetTokens ?? Infinity,
+  );
   const tokens = history.map((m) => estimateMessageTokens(m, model));
   const total = tokens.reduce((a, b) => a + b, 0);
   if (total <= budget) return history;
 
-  const lastPairStart = findLastUserAssistantPairStart(history);
-  const keptStart = trimFromFront(tokens, budget, lastPairStart);
+  // Cut only where a user turn begins: a tool_result whose tool_use was dropped is rejected.
+  const turnStarts = history.flatMap((m, i) => (startsUserTurn(m) ? [i] : []));
+  const trimmed = trimFromFront(tokens, budget, findLastUserAssistantPairStart(history));
+  const keptStart = turnStarts.find((i) => i >= trimmed) ?? turnStarts.at(-1) ?? 0;
   if (keptStart === 0) return history;
 
   const droppedOldestAt = history[0].createdAt;
   const marker: ChatMessage = { ...DROPPED_MARKER, createdAt: droppedOldestAt };
   return [marker, ...history.slice(keptStart)];
+}
+
+function startsUserTurn(m: ChatMessage): boolean {
+  return m.role === 'user' && !m.blocks.some((b) => b.type === 'tool_result');
 }
 
 function findLastUserAssistantPairStart(history: ChatMessage[]): number {
