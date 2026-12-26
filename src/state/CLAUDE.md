@@ -7,9 +7,7 @@
   the persist-version number, not the storage-key name.
 - **`Group.customTransfers?: Transfer[]`** — optional manual override of the greedy
   settlement plan. `undefined` means "use the auto-computed plan". `setCustomTransfers`
-  writes it, `clearCustomTransfers` drops the key. The v9 migration is additive:
-  existing groups come through with `customTransfers` undefined, which is the intended
-  default; no per-group rewrite runs.
+  writes it, `clearCustomTransfers` drops the key.
 - **Actions are the only mutation path.** Nothing outside `store.ts` calls `set()`.
   Components read via selectors and call action methods.
 - Selectors returning arrays/objects should use `useShallow` (from
@@ -27,9 +25,7 @@
   `enc.v1.<iv>.<ct>`. The passphrase-derived `CryptoKey` lives only in `KeyVault`'s
   private memory; it is never persisted. `settings.vault` holds salt + iterations + a
   probe row for unlock verification. `vaultUnlocked: boolean` is a non-persisted
-  top-level field that drives UI. Persist version is now 9; migration from v7
-  additively sets `settings.localModel = defaultLocalModel()` and
-  `policy.imageConsentByProvider.local = false`. `setApiKey` is async and throws
+  top-level field that drives UI. `setApiKey` is async and throws
   `VaultLockedError` when the vault is set up but locked. `apiKeys.local` is
   optional — when blank, no `Authorization` header is sent and the vault
   encrypt/unlock pipeline does not run for it. `wipeVault` clears the vault meta

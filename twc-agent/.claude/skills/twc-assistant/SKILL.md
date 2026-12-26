@@ -45,9 +45,7 @@ outside this folder. If a task seems to need it, ask the user.
 
 ## Interactive Q&A
 
-The old TWC exposed tools for `resolve_name`, `resolve_payer`,
-`lookup_fx_rate`. In Claude Code those collapse into plain terminal
-questions:
+Settle anything unclear with plain terminal questions:
 
 - **Ambiguous member name** → list candidates, ask which one.
 - **Missing FX rate** → ask the user (`"rate from USD to JPY?"`). Store in

@@ -27,8 +27,7 @@ persisted** — only the salt, iteration count, and an encrypted probe (stored o
 `settings.vault`) so `unlock(passphrase)` can verify a candidate. Ciphertext is a
 tagged string: `enc.v1.<iv>.<ct>`. The `'local'` provider's optional API key
 flows through the same vault pipeline when set; when blank, no header is sent
-and there's nothing for the vault to protect. The pattern uses the same PBKDF2-SHA256 + AES-GCM
-parameters as a prior project. Files:
+and there's nothing for the vault to protect. Files:
 [`src/lib/crypto.ts`](src/lib/crypto.ts), [`src/lib/keyVault.ts`](src/lib/keyVault.ts),
 [`src/components/SecurityPanel.tsx`](src/components/SecurityPanel.tsx),
 [`src/components/UnlockDialog.tsx`](src/components/UnlockDialog.tsx).
