@@ -47,6 +47,21 @@ export function SettingsDialog({ open, onClose }: Props) {
   );
 }
 
+// What a key field holds. It starts over whenever the stored value changes, so a
+// key cleared anywhere does not linger in the field or get saved back.
+function useKeyField(stored: string) {
+  const fresh = { stored, draft: stored.startsWith('enc.v1.') ? '' : stored, revealed: false };
+  const [state, setState] = useState(fresh);
+  if (state.stored !== stored) setState(fresh);
+  return {
+    draft: state.draft,
+    revealed: state.revealed,
+    setDraft: (draft: string) => setState((s) => ({ ...s, draft })),
+    toggleRevealed: () => setState((s) => ({ ...s, revealed: !s.revealed })),
+    hide: () => setState((s) => ({ ...s, revealed: false })),
+  };
+}
+
 function ProvidersTab() {
   const settings = useSettings();
   const policy = usePolicy();
@@ -147,11 +162,9 @@ function ProviderKeyRow({
   onClearKey,
   onToggleAllowed,
 }: RowProps) {
-  const [revealed, setRevealed] = useState(false);
   const stored = apiKey;
   const storedIsEncrypted = stored.startsWith('enc.v1.');
-  const displayValue = storedIsEncrypted ? '' : stored;
-  const [draft, setDraft] = useState(displayValue);
+  const { draft, setDraft, revealed, toggleRevealed, hide } = useKeyField(stored);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved'>('idle');
   const [clearStatus, setClearStatus] = useState<'idle' | 'cleared'>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -205,9 +218,9 @@ function ProviderKeyRow({
             value={draft}
             placeholder={placeholder}
             onChange={(e) => setDraft(e.target.value)}
-            onBlur={() => setRevealed(false)}
+            onBlur={hide}
           />
-          <Button size="sm" onClick={() => setRevealed((r) => !r)}>
+          <Button size="sm" onClick={toggleRevealed}>
             {revealed ? 'Hide' : 'Reveal'}
           </Button>
           <Button
@@ -395,8 +408,13 @@ function LocalProviderSection({ allowed, vaultLocked, onToggleAllowed }: LocalSe
   const storedIsEncrypted = stored.startsWith('enc.v1.');
 
   const [draft, setDraft] = useState<LocalModelSettings>(local);
-  const [draftKey, setDraftKey] = useState<string>(storedIsEncrypted ? '' : stored);
-  const [revealed, setRevealed] = useState(false);
+  const {
+    draft: draftKey,
+    setDraft: setDraftKey,
+    revealed,
+    toggleRevealed,
+    hide,
+  } = useKeyField(stored);
   const [error, setError] = useState<string | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(true);
@@ -411,7 +429,8 @@ function LocalProviderSection({ allowed, vaultLocked, onToggleAllowed }: LocalSe
     try {
       setLocalModel(draft);
       const trimmedKey = draftKey.trim();
-      if (trimmedKey.length === 0 && stored.length > 0) {
+      // An encrypted key is never shown, so a blank field means "keep it".
+      if (trimmedKey.length === 0 && stored.length > 0 && !storedIsEncrypted) {
         clearApiKey('local');
       } else if (trimmedKey.length > 0) {
         await setApiKey('local', trimmedKey);
@@ -579,9 +598,9 @@ function LocalProviderSection({ allowed, vaultLocked, onToggleAllowed }: LocalSe
             value={draftKey}
             placeholder={storedIsEncrypted ? 'Encrypted key stored — paste a new key to replace' : ''}
             onChange={(e) => setDraftKey(e.target.value)}
-            onBlur={() => setRevealed(false)}
+            onBlur={hide}
           />
-          <Button size="sm" onClick={() => setRevealed((r) => !r)}>
+          <Button size="sm" onClick={toggleRevealed}>
             {revealed ? 'Hide' : 'Reveal'}
           </Button>
           <Button size="sm" variant="danger" onClick={handleClearKey}>
