@@ -79,6 +79,12 @@ async function firstVisit({ page, shot, phone, app }) {
   await button(page, 'Open help').click();
   const help = dialog(page, 'How to use TWC');
   await help.waitFor();
+  // It slides in; once there it sits against the right edge.
+  await until(
+    () => help.evaluate((el) => Math.round(document.documentElement.clientWidth - el.getBoundingClientRect().right)),
+    0,
+    'help panel distance from the right edge',
+  );
   await shot('2-help');
   await close(help);
 
