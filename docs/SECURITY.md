@@ -15,6 +15,7 @@
 - Keys travel only in request headers, and are blanked in exports.
 - A Content Security Policy in `index.html` limits where the page may load from and connect to.
 - A local model address must be HTTPS or loopback.
+- The app does not start inside another page's frame (`src/main.tsx`).
 - Each provider must be allowed by the user, and images need consent per provider first.
 - Uploads are checked by their bytes and size. Image bytes are kept in memory, not saved.
 - Tools that change the group ask first; plan mode removes them. Tool input is validated.

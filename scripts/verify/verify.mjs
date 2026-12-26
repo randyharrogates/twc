@@ -103,7 +103,7 @@ async function journey(browser, app, model, [screen, options], [name, run]) {
     const shot = (label) => page.screenshot({ path: join(shots, `${screen}-${label}.png`) });
     try {
       await page.goto(app);
-      await run({ page, context, shot, model, phone: screen === 'phone' });
+      await run({ page, context, shot, model, app, phone: screen === 'phone' });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       check(overflow <= 0, `page scrolls sideways by ${overflow}px`);
     } catch (error) {

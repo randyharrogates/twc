@@ -56,7 +56,7 @@ async function addExpense(page, { what, amount, currency, rate, payer }) {
   await box.waitFor({ state: 'hidden' });
 }
 
-async function firstVisit({ page, shot, phone }) {
+async function firstVisit({ page, shot, phone, app }) {
   const title = page.getByRole('heading', { level: 1 });
   await title.waitFor();
   check(/split.*settle.*done/s.test(await title.innerText()), 'hero headline is missing');
@@ -88,6 +88,14 @@ async function firstVisit({ page, shot, phone }) {
   await shot('3-settings');
   await close(settings);
   await settings.waitFor({ state: 'hidden' });
+
+  // Inside another page's frame the app must not start.
+  await page.setContent(`<iframe src="${app}"></iframe>`, { waitUntil: 'load' });
+  const framed = page.frameLocator('iframe').locator('#root');
+  await framed.waitFor({ state: 'attached' });
+  await new Promise((r) => setTimeout(r, 500));
+  check((await framed.innerHTML()) === '', 'the app started inside a frame');
+  await page.goto(app);
 }
 
 async function splitATrip({ page, context, shot }) {
