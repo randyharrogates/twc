@@ -8,7 +8,7 @@ description: Prove that the built app still works as a user meets it. Use after 
     npm run verify                    # about a minute
     npm run verify -- --real-fonts    # same, with Google Fonts loaded, for pictures to judge the look
 
-It builds the app, serves it on a free port and runs four journeys on a desktop and a phone size,
+It builds the app, serves it on a free port and runs five journeys on a desktop and a phone size,
 with invented data and a stand-in model server. No account or key. It does not replace
 `npm run lint`, `npm test` or `npm run build` (the type check).
 

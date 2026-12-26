@@ -193,6 +193,31 @@ async function assistant({ page, shot, model }) {
   await page.locator('#expenses').getByText('Ari paid · even · 2 people').waitFor();
 }
 
+// A second tab works on the same saved data; what is open in the first must stay put.
+async function twoTabs({ page, context, app }) {
+  await createGroup(page, ['Ari', 'Bo']);
+  await button(page, 'Add expense').click();
+  const form = dialog(page, 'New expense');
+  await form.getByLabel('Description').fill('Ferry');
+  await form.getByLabel('Amount').fill('20');
+
+  const other = await context.newPage();
+  other.on('dialog', (d) => d.accept());
+  await other.goto(app);
+  await bring(other, 'expenses');
+  await button(other.locator('#expenses'), 'Settings').click();
+  await button(dialog(other, 'Group settings'), 'Delete group').click();
+  await other.getByText('Pick a group above to start tracking expenses.').waitFor();
+  await createGroup(other, ['Dee']);
+  await other.close();
+
+  await new Promise((r) => setTimeout(r, 500));
+  check((await form.getByText('Dee').count()) === 0, 'the open form moved to another group');
+  await button(form, 'Add expense').click();
+  await form.waitFor({ state: 'hidden' });
+  await page.locator('#expenses').getByText('Ari paid · even · 2 people').waitFor();
+}
+
 async function lockAKey({ page, shot }) {
   const invented = 'invented-key-not-real';
   const stored = () =>
@@ -222,5 +247,6 @@ export const JOURNEYS = [
   ['first visit', firstVisit],
   ['split a trip', splitATrip],
   ['assistant with a local model', assistant],
+  ['two tabs', twoTabs],
   ['lock a key', lockAKey],
 ];
