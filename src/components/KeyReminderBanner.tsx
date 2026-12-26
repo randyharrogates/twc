@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAppStore, useSettings, useVaultUnlocked } from '../state/store';
 import { Button } from './ui/Button';
+import type { Provider } from '../lib/policy';
 
 const DISMISS_KEY = 'twc-key-reminder-dismissed';
 
@@ -43,8 +44,7 @@ export function KeyReminderBanner({ onOpenSettings }: Props) {
 
   if (!vaultExists && hasPlaintext) {
     const clearAll = () => {
-      clearApiKey('anthropic');
-      clearApiKey('openai');
+      Object.keys(settings.apiKeys).forEach((p) => clearApiKey(p as Provider));
       setDismissed(true);
     };
     return (

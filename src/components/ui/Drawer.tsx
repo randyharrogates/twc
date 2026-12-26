@@ -12,7 +12,7 @@ interface DrawerProps {
 }
 
 const sideClasses: Record<Side, string> = {
-  right: 'right-0 top-0 border-l animate-[drawer-in-right_260ms_ease-out]',
+  right: 'left-auto right-0 top-0 border-l animate-[drawer-in-right_260ms_ease-out]',
   left: 'left-0 top-0 border-r animate-[drawer-in-left_260ms_ease-out]',
 };
 

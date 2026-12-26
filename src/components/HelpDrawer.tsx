@@ -29,7 +29,7 @@ export function HelpDrawer({ open, onClose }: HelpDrawerProps) {
             expressed in that currency.
           </p>
           <p>
-            Add members from the group header. Names are stored as IDs, so two
+            Add members in the list under the group header. Names are stored as IDs, so two
             people can share a first name without confusing the split.
           </p>
         </Section>

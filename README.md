@@ -433,7 +433,7 @@ before clicking Accept.
 ```sh
 npm install
 npm run dev        # http://localhost:5173/twc/
-npm run test       # vitest run (34 test files)
+npm run test       # vitest run
 npm run build      # tsc -b && vite build
 npm run lint       # eslint .
 npm run preview    # serve dist/ locally
@@ -567,8 +567,8 @@ into a stranger's webpage, you deserve to know how the project handles it.
 **Threat model in one paragraph.** There is no server and no auth. Requests go directly
 from your browser to Anthropic / OpenAI with your own API key on the `x-api-key` /
 `Authorization` header. TWC has no telemetry, no analytics, no third-party scripts
-beyond Google Fonts (CSS only — the CSP forbids third-party script sources). `npm audit`
-is green; every dependency is pinned; no `dangerouslySetInnerHTML`. All image parsing
+beyond Google Fonts (CSS only — the CSP forbids third-party script sources). Dependency versions are
+locked in `package-lock.json`; no `dangerouslySetInnerHTML`. All image parsing
 runs through a magic-byte verifier before encoding.
 
 **The shared-origin risk.** `randyharrogates.github.io` is a single origin shared by
@@ -643,13 +643,13 @@ src/
 │       └── tools/            registry, add_member, resolve_name, resolve_payer,
 │                             lookup_fx_rate, submit_drafts
 ├── state/
-│   ├── store.ts        Zustand + persist, twc-v1, version 7
+│   ├── store.ts        Zustand + persist, twc-v1, version 9
 │   └── imageCache.ts   In-memory Map — never persisted
 ├── components/
 │   ├── chat/           ChatPanel, Composer, MessageList, DraftCard, PendingBubble,
 │   │                   TokenCostBar, ToolUseBubble, slashCommands
 │   └── ui/             Button, Input, Dialog, NumberInput — zero domain knowledge
-└── test/               34 Vitest files, mirrors src/** one-to-one
+└── test/               Vitest files, mirroring src/**
 ```
 
 Each subdirectory has its own `CLAUDE.md` with local rules — read the one closest to
@@ -663,7 +663,7 @@ the file you're editing.
 | -------------------- | ------------------------------------------------ |
 | `npm run dev`        | Vite dev server at `http://localhost:5173/twc/`. |
 | `npm run build`      | `tsc -b && vite build` → `dist/`.                |
-| `npm run test`       | `vitest run` (34 files, mirrors `src/**`).       |
+| `npm run test`       | `vitest run` (tests mirror `src/**`).            |
 | `npm run test:watch` | Vitest in watch mode.                            |
 | `npm run test:ui`    | Vitest UI.                                       |
 | `npm run lint`       | `eslint .`                                       |
