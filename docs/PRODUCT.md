@@ -6,7 +6,7 @@ A group-expense splitter that runs in the browser, published as a static site.
 
 - Splitting shared costs, such as on a trip or in a flat, to see who pays whom.
 - One person keeps the record on their own device and shares the text summary. Nothing syncs
-  between people or devices; tabs of one browser follow each other.
+  between people, devices or open tabs.
 - The nine currencies in `src/lib/currency.ts`.
 - Desktop and phone matter equally.
 
