@@ -2,14 +2,13 @@
 
 A group-expense splitter that runs in the browser, published as a static site.
 
-## For whom
+## Use
 
-- People who share costs, such as on a trip or in a flat, and want to know who pays whom.
-- One person keeps the record on their own device and shares the text summary (to confirm: is
-  anyone expected to edit the same group together? Today nothing syncs, not even between tabs).
-- Trips around East and South-East Asia and the West, judging by the nine currencies (to confirm).
-- The main audience is one circle of friends rather than the general public (to confirm).
-- Desktop and phone both matter (to confirm: which is used more?).
+- Splitting shared costs, such as on a trip or in a flat, to see who pays whom.
+- One person keeps the record on their own device and shares the text summary. Nothing syncs
+  between people or devices; tabs of one browser follow each other.
+- The nine currencies in `src/lib/currency.ts`.
+- Desktop and phone matter equally.
 
 ## Must do
 
@@ -32,8 +31,8 @@ A group-expense splitter that runs in the browser, published as a static site.
 
 ## Not doing
 
-- Taking or sending payments, accounts, sync between devices (to confirm these stay out).
+- Taking or sending payments, accounts, sync between devices.
 - Fetching exchange rates: the user types them.
-- Importing an exported file has no screen yet (to confirm whether it should).
+- Importing an exported file.
 
 `twc-agent/` is a separate local variant with its own documents.

@@ -9,8 +9,7 @@ The voice is short and light ("split. settle. done.", "where money stays even").
 
 ## Tokens (`src/index.css`)
 
-- Surfaces and text: the `ink` scale, `ink-0` (page) to `ink-800` (headings). Dark scheme only
-  (to confirm: no light theme is wanted).
+- Surfaces and text: the `ink` scale, `ink-0` (page) to `ink-800` (headings). Dark scheme only.
 - Accent: the `accent` teal scale. Red for owing, errors and destructive actions; amber or yellow
   for warnings; emerald for success.
 - Type: Bebas Neue (`font-display`), Playfair Display italic (`font-script`), Inter (body),
@@ -28,14 +27,14 @@ The voice is short and light ("split. settle. done.", "where money stays even").
 ## Motion
 
 Sections fade up once, figures count up, a mascot and a scroll cue move, and confetti marks a
-group that is all settled (to confirm: respect the reduced-motion setting?).
+group that is all settled. Motion should respect the reduced-motion setting; it does not yet.
 
 ## Rules
 
 - Tailwind classes; inline styles only for truly computed values.
 - Dialogs use `ui/Dialog`, side panels `ui/Drawer`; `ui/` knows nothing about expenses.
 - Every control has an accessible label.
-- The help drawer uses its own type scale: 42, 26 and 16 px. It is meant for the right edge.
+- The help drawer uses its own type scale: 42, 26 and 16 px. It sits on the right edge.
 - Phone and desktop must both work without sideways scrolling.
 
 ## Checking it
