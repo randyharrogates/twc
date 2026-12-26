@@ -2,8 +2,8 @@
 
 - Vitest only. `*.test.ts` (or `*.test.tsx` if testing components — but strongly prefer
   testing through `lib/` directly).
-- **Tests mirror `src/lib/` and `src/state/` one-to-one.** `lib/money.ts` →
-  `test/money.test.ts`; `state/imageCache.ts` → `test/imageCache.test.ts`.
+- **Tests mirror the source.** `lib/money.ts` → `test/money.test.ts`. Some sit in
+  subfolders: `test/llm/`, `test/components/`, `test/state/` and `test/lib/` (`fuzzy`).
 - Name tests as **behavior**, not function shape: `"distributes remainder cents to
   earliest participants"`, not `"test distributeRemainder"`.
 - **No snapshot tests for logic.** Assert exact values.

@@ -49,7 +49,7 @@
 
 ## Policy slice
 
-The store carries a `policy: Policy` field (`store.ts:79`) that gates the chat
+The store carries a `policy: Policy` field that gates the chat
 assistant. Actions that write it: `setAllowedProviders`, `setDailyCap`, `setMonthlyCap`,
 `grantImageConsent`, `setPersistHistory`, `resetPolicy`. `ChatPanel` feeds `policy` and
 `costTracker` into `evaluatePolicy(...)` before every send — decisions surface as
@@ -64,6 +64,6 @@ toasts, not silent drops.
   `grantImageConsent(provider)` after the user confirms `ConsentDialog`. The
   local-provider consent copy reminds the user the image is going to **their
   configured Base URL**, not a third party.
-- `persistHistory: boolean` — when `false`, the `partialize` function at `store.ts:600`
+- `persistHistory: boolean` — when `false`, the `partialize` function in `store.ts`
   writes `conversations: {}` into persisted state, so chat history is kept in memory
   only and lost on reload. Flip this when a user opts out of history persistence.
