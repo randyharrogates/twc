@@ -8,9 +8,9 @@ import { gzipSync } from 'node:zlib';
 const BASE = '/twc/';
 const SITE = 'https://randyharrogates.github.io/twc/';
 
-async function references(dist) {
+async function references(dist, attributes = 'src|href|content') {
   const html = await readFile(join(dist, 'index.html'), 'utf8');
-  const found = [...html.matchAll(/(?:src|href|content)="([^"]+)"/g)].map((m) => m[1]);
+  const found = [...html.matchAll(new RegExp(`(?:${attributes})="([^"]+)"`, 'g'))].map((m) => m[1]);
   return found
     .map((ref) => (ref.startsWith(SITE) ? BASE + ref.slice(SITE.length) : ref))
     .filter((ref) => ref.startsWith('/') && ref !== BASE)
@@ -24,7 +24,8 @@ export async function checkReferences(dist) {
 
 export async function checkFirstLoad(dist, budgets) {
   const files = new Set([join(dist, 'index.html')]);
-  for (const { path } of await references(dist)) if (existsSync(path)) files.add(path);
+  // `content` holds the social preview image, which opening the page does not load.
+  for (const { path } of await references(dist, 'src|href')) if (existsSync(path)) files.add(path);
   const sizes = { jsBytes: 0, jsGzipBytes: 0, cssBytes: 0, cssGzipBytes: 0, htmlBytes: 0, imageBytes: 0 };
   for (const file of files) {
     const body = await readFile(file);
