@@ -18,7 +18,8 @@ export type SendResult = { kind: 'sent' } | { kind: 'deferred' };
 interface Props {
   disabled: boolean;
   disabledReason?: string;
-  onSend: (blocks: ContentBlock[]) => Promise<SendResult>;
+  // `clearDraft` is for a deferred send that goes ahead later.
+  onSend: (blocks: ContentBlock[], clearDraft: () => void) => Promise<SendResult>;
   providerLabel: string;
   cancelling?: boolean;
   onCancel?: () => void;
@@ -110,7 +111,7 @@ export function Composer({
 
   const removeImage = (i: number) => setImages((prev) => prev.filter((_, j) => j !== i));
 
-  const canSend = !sending && !disabled && (text.trim().length > 0 || images.length > 0);
+  const canSend = !sending && !cancelling && !disabled && (text.trim().length > 0 || images.length > 0);
 
   const send = async () => {
     if (!canSend) return;
@@ -128,14 +129,15 @@ export function Composer({
     for (const img of images) {
       blocks.push({ type: 'image', mediaType: img.mediaType, base64: img.base64 });
     }
+    const clearDraft = () => {
+      setText('');
+      setImages([]);
+      setUploadError(null);
+    };
     setSending(true);
     try {
-      const result = await onSend(blocks);
-      if (result.kind === 'sent') {
-        setText('');
-        setImages([]);
-        setUploadError(null);
-      }
+      const result = await onSend(blocks, clearDraft);
+      if (result.kind === 'sent') clearDraft();
     } finally {
       setSending(false);
     }
@@ -187,7 +189,7 @@ export function Composer({
         rows={3}
         placeholder={placeholderFor(providerLabel, Boolean(onSlashCommand))}
         className="w-full resize-none rounded-md border border-ink-300 bg-ink-100/70 px-2.5 py-1.5 text-sm text-ink-800 focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-500/30"
-        disabled={disabled || sending}
+        disabled={disabled || sending || cancelling}
         aria-label="Chat message"
       />
       <div className="flex flex-wrap items-center justify-between gap-2">

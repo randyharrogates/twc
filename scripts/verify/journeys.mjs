@@ -166,6 +166,8 @@ async function assistant({ page, shot, model }) {
   await button(consent, 'Consent & send').click();
 
   await chat.getByText(DRAFT_NAME, { exact: true }).waitFor();
+  await until(() => chat.getByLabel('Chat message').inputValue(), '', 'message box after sending');
+  check((await chat.getByAltText('Pending upload').count()) === 0, 'sent image is still waiting to be sent');
   await shot('6-draft');
   const sent = model.requests.slice(before);
   check(JSON.stringify(sent[0].body).includes('data:image/png;base64,'), 'receipt image was not sent');

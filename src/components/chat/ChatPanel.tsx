@@ -123,7 +123,13 @@ export function ChatPanel({
 
   const runSend = async (
     blocks: ContentBlock[],
-    options?: { planModeOverride?: boolean },
+    options?: {
+      planModeOverride?: boolean;
+      // Set when the send paused for the user and is now going ahead: the composer
+      // is still holding the draft, so `clearDraft` has to be called from here.
+      resumed?: boolean;
+      clearDraft?: () => void;
+    },
   ): Promise<SendResult> => {
     setError(null);
     setNotice(null);
@@ -139,7 +145,7 @@ export function ChatPanel({
         Date.now(),
       );
       if (!decision.allow) {
-        onConsentNeeded(provider, () => runSend(blocks, options).then(() => undefined));
+        onConsentNeeded(provider, () => runSend(blocks, { ...options, resumed: true }).then(() => undefined));
         return { kind: 'deferred' };
       }
     }
@@ -190,6 +196,29 @@ export function ChatPanel({
       return { kind: 'deferred' };
     }
 
+    // Resolve the key before anything is recorded, so a send that has to wait for
+    // the passphrase leaves no trace and costs no rate token.
+    const storedKey = settings.apiKeys[provider];
+    if (provider !== 'local' && !storedKey) {
+      setError(`${provider} API key is missing. Add it in Settings → Providers.`);
+      return { kind: 'deferred' };
+    }
+    let apiKey = '';
+    if (storedKey) {
+      try {
+        apiKey = await keyVault.decryptKey(storedKey);
+      } catch (err) {
+        if (err instanceof VaultLockedError) {
+          setUnlockPending({
+            resume: () => runSend(blocks, { ...options, resumed: true }).then(() => undefined),
+          });
+        } else {
+          setError(formatErrorMessage(err));
+        }
+        return { kind: 'deferred' };
+      }
+    }
+
     const rate = store.getState().consumeRateToken(Date.now());
     if (!rate.ok) {
       setError(
@@ -209,43 +238,13 @@ export function ChatPanel({
       if (b.type === 'image') putImage(userMessageId, b.base64);
     }
     store.getState().appendMessage(group.id, userMsg);
+    if (options?.resumed) options.clearDraft?.();
 
     const controller = new AbortController();
     abortRef.current = controller;
     const turnStartedAt = performance.now();
     setPending({ text: '', phase: null, turnStartedAt, phaseStartedAt: turnStartedAt });
     try {
-      let apiKey = '';
-      if (provider !== 'local') {
-        const storedKey = settings.apiKeys[provider];
-        if (!storedKey) {
-          setError(`${provider} API key is missing. Add it in Settings → Providers.`);
-          return { kind: 'sent' };
-        }
-        try {
-          apiKey = await keyVault.decryptKey(storedKey);
-        } catch (err) {
-          if (err instanceof VaultLockedError) {
-            setUnlockPending({
-              resume: () => runSend(blocks, options).then(() => undefined),
-            });
-            return { kind: 'deferred' };
-          }
-          throw err;
-        }
-      } else if (settings.apiKeys.local && settings.apiKeys.local.length > 0) {
-        try {
-          apiKey = await keyVault.decryptKey(settings.apiKeys.local);
-        } catch (err) {
-          if (err instanceof VaultLockedError) {
-            setUnlockPending({
-              resume: () => runSend(blocks, options).then(() => undefined),
-            });
-            return { kind: 'deferred' };
-          }
-          throw err;
-        }
-      }
       const client: AgentClient =
         provider === 'anthropic'
           ? new AnthropicClient({
@@ -569,7 +568,7 @@ export function ChatPanel({
         />
         <Composer
           disabled={composerDisabled}
-          onSend={runSend}
+          onSend={(blocks, clearDraft) => runSend(blocks, { clearDraft })}
           providerLabel={providerLabel}
           cancelling={pending !== null}
           onCancel={cancelInFlight}
